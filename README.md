@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/bin2c/shiny-helper/releases/latest/download/Shiny.helper.exe"><img src="https://img.shields.io/badge/下载-Windows%20EXE-347866?style=for-the-badge" alt="下载 Windows EXE"></a>
-  <a href="https://github.com/bin2c/shiny-helper/releases"><img src="https://img.shields.io/badge/GitHub-Releases-26364A?style=for-the-badge&logo=github" alt="查看历史版本"></a>
+  <a href="https://github.com/bin2c/shiny-helper/releases"><img src="https://img.shields.io/badge/GitHub-Releases-26364A?style=for-the-badge&logo=github" alt="查看发行版"></a>
   <a href="https://github.com/bin2c/shiny-helper/issues/new"><img src="https://img.shields.io/badge/GitHub-问题反馈-76568A?style=for-the-badge&logo=github" alt="提交问题"></a>
 </p>
 
@@ -27,7 +27,6 @@
 | [Windows x64 单文件 EXE][windows-exe] | 下载后双击运行。转发给别人时发这一个文件即可 |
 | [Windows x64 便携 ZIP][windows] | 内含同一个 EXE、说明和开源依赖许可证 |
 | [最新版本与更新说明][latest] | 查看本次更新和发布附件 |
-| [历史版本][releases] | 按版本下载 |
 | [下载校验值 SHA-256][checksum] | 核对 EXE 和 ZIP 的完整性 |
 
 EXE 内置新芽山谷和弗利斯的高清底图、路线、定位代码与运行环境，首次双击即可离线打开。两张底图经过 2× 超分和坐标对齐。设置、路线与覆盖数据保存在 EXE 旁的 `mapdesk_data` 目录。
@@ -62,7 +61,7 @@ EXE 内置新芽山谷和弗利斯的高清底图、路线、定位代码与运�
 
 ## 使用手册
 
-适用于 v0.1.11 离线版。进入游戏大世界并露出左上角小地图，等助手状态栏显示区域和坐标，就可以看着地图手动跑路线。
+适用于 v0.1.12 离线版。进入游戏大世界并露出左上角小地图，等助手状态栏显示区域和坐标，就可以看着地图手动跑路线。
 
 ### 窗口和定位
 
@@ -90,7 +89,7 @@ EXE 内置新芽山谷和弗利斯的高清底图、路线、定位代码与运�
 
 极简路线按原图保留独立分段。红线为基础路线，黄线为可选 Boss 路线。路线由「故障杭州人」提供参考，已对齐到内置底图。
 
-小窗里保留路线的最低线宽和圆角描边。白色箭头标明方向，带白环的圆点标记起点。开启「显示覆盖」后，半透明青色圆形表示已经扫过的区域。
+小窗里保留加粗的路线和圆角描边，带白环的圆点标记起点。开启「显示覆盖」后，青色圆框显示当前位置的骑乘范围，半透明填色显示已扫区域。
 
 | 按钮或操作 | 作用 |
 | --- | --- |
@@ -103,7 +102,7 @@ EXE 内置新芽山谷和弗利斯的高清底图、路线、定位代码与运�
 
 | 按钮或显示项 | 作用 |
 | --- | --- |
-| **显示覆盖** | 打开时显示覆盖层，并自动开启「记录路线」。关闭时隐藏覆盖层、暂停记录。再次打开会接着已有覆盖记录。 |
+| **显示覆盖** | 打开时显示已扫区域，并自动开启「记录路线」。定位后显示当前位置的骑乘范围。关闭时隐藏覆盖层并暂停记录，再次打开会接着已有覆盖记录。 |
 | **记录路线** | 开始记录时自动显示覆盖，暂停记录时仍可查看已有覆盖。记录期间会在有效坐标处标记覆盖范围，默认每 10 秒标记一次，并保存轨迹 CSV。 |
 | **骑乘半径 / 应用** | 设置每次覆盖的半径，默认 55 米，可输入 `5–200` 米。点「应用」或按 `Enter`，看到「已应用」后，新半径用于后续标记。 |
 | **清除覆盖** | 确认后清空当前区域的覆盖。手绘路线和已写入的轨迹 CSV 会保留。 |

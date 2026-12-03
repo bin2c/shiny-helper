@@ -6,9 +6,10 @@ import numpy as np
 from mapdesk_routes import MAP_SIZE
 
 
-COVERAGE_EDGE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+COVERAGE_EDGE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 COVERAGE_SIZE = 2048
-COVERAGE_TINT_BGR = np.array((193, 220, 105), dtype=np.float32)
+COVERAGE_TINT_BGR = np.array((223, 230, 79), dtype=np.float32)
+COVERAGE_OUTLINE_BGR = np.array((45, 37, 15), dtype=np.float32)
 
 
 class LocalSweep:
@@ -82,7 +83,11 @@ def color_coverage(image, mask, left, top, right, bottom):
     if not covered.any():
         return image
     boundary = cv2.subtract(fill, cv2.erode(fill, COVERAGE_EDGE))
-    opacity = np.maximum(fill[covered] * (.25 / 255), boundary[covered] * (.72 / 255))[:, None]
+    halo = cv2.subtract(cv2.dilate(fill, COVERAGE_EDGE), fill)
+    edge = halo > 0
+    opacity = np.maximum(fill[covered] * (.40 / 255), boundary[covered] * (.96 / 255))[:, None]
     result = image.copy()
-    result[covered] = image[covered] * (1 - opacity) + COVERAGE_TINT_BGR * opacity
+    shade = halo[edge, None] * (.77 / 255)
+    result[edge] = image[edge] * (1 - shade) + COVERAGE_OUTLINE_BGR * shade
+    result[covered] = result[covered] * (1 - opacity) + COVERAGE_TINT_BGR * opacity
     return result

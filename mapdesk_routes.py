@@ -355,8 +355,8 @@ def complete_strokes(strokes, max_gap, thickness, *, min_area):
     return keep[labels].astype(np.uint8) * 255
 
 
-def trace_colors(source, matrix, base, *, require_continuity=True):
-    """Redraw atlas paths and their pale direction arrows from detected geometry."""
+def trace_colors(source, matrix, base):
+    """Redraw atlas paths from detected geometry."""
     aligned = cv2.warpAffine(source, matrix, base.shape[1::-1])
     difference = cv2.absdiff(base, aligned).max(axis=2)
     route_mask = np.zeros(base.shape[:2], np.uint8)
@@ -387,23 +387,15 @@ def trace_colors(source, matrix, base, *, require_continuity=True):
                 ys = np.linspace(y1, y2, length).round().astype(np.int32)
                 if (keep[labels[ys, xs]]).mean() >= .5:
                     cv2.line(strokes, (x1, y1), (x2, y2), 255, 3)
-        if require_continuity:
-            strokes = complete_strokes(strokes, 52, 5, min_area=48)
+        strokes = complete_strokes(strokes, 52, 5, min_area=48)
         route_mask |= strokes
         colors.append((variants[0], strokes))
     if np.count_nonzero(route_mask) < 260:
         return None
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     paint_shapes(layer, cv2.dilate(route_mask, kernel), projection, "#152227", smoothing=1.25)
     for color, strokes in colors:
-        paint_shapes(layer, strokes, projection, color, smoothing=1.1)
-    pale = cv2.inRange(aligned, (219, 219, 219), (255, 255, 255))
-    pale[(cv2.dilate(route_mask, kernel) == 0) | (difference < 35)] = 0
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(pale)
-    keep = np.zeros(count, dtype=bool)
-    for index, (_, _, width, height, area) in enumerate(stats[1:], 1):
-        keep[index] = 4 <= area <= 170 and min(width, height) >= 2 and max(width, height) <= 18
-    paint_shapes(layer, keep[labels].astype(np.uint8) * 255, projection, "#F8FAF7")
+        paint_shapes(layer, cv2.dilate(strokes, narrow), projection, color, smoothing=1.1)
     return layer
 
 
@@ -494,24 +486,7 @@ def draw_reference_tracks(source, base, matrix, reference):
     for color, points in tracks:
         ink = (*reversed(bytes.fromhex(color[1:])), 255)
         cv2.polylines(layer, [np.rint(points * 16).astype(np.int32)], False, ink, thickness, cv2.LINE_AA, shift=4)
-        if not atlas:
-            arm = 3.5 * thickness
-            for start, finish in zip(points, points[1:]):
-                delta = finish - start
-                length = np.linalg.norm(delta)
-                if length < arm:
-                    continue
-                direction = delta / length
-                normal = np.array([-direction[1], direction[0]])
-                tip = start + .77 * delta
-                corners = np.array([tip - arm * (.8 * direction + sign * .6 * normal) for sign in (-1, 1)])
-                arms = [np.rint(np.array([corner, tip]) * 16).astype(np.int32) for corner in corners]
-                cv2.polylines(layer, arms, False, ink, thickness, cv2.LINE_AA, shift=4)
     if atlas:
-        scanned = trace_colors(source, matrix, base, require_continuity=False)
-        if scanned is not None:
-            pale = (layer[:, :, 3] == 255) & (scanned[:, :, 3] > 140) & (scanned[:, :, :3].min(axis=2) > 211)
-            layer[pale] = scanned[pale]
         marker_size = max(6, round(thickness * 1.45))
         border = (39, 34, 21, 255)
         for color, points in tracks:

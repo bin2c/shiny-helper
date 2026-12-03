@@ -472,9 +472,11 @@ class Desk:
         self.canvas.pack(side="left", fill="both", expand=True, padx=(0, 12), pady=10)
         self.stage_item = self.canvas.create_image(0, 0, anchor="nw")
         self.map_item = self.canvas.create_image(0, 0, anchor="nw")
-        self.stroke_outline = self.canvas.create_line(0, 0, 0, 0, width=8, capstyle="round",
+        self.coverage_range_outline = self.canvas.create_oval(0, 0, 0, 0, outline="#102A30", width=5, state="hidden")
+        self.coverage_range_item = self.canvas.create_oval(0, 0, 0, 0, outline="#81F1E5", width=2, state="hidden")
+        self.stroke_outline = self.canvas.create_line(0, 0, 0, 0, width=9, capstyle="round",
                                                       joinstyle="round", state="hidden")
-        self.stroke_item = self.canvas.create_line(0, 0, 0, 0, width=4, capstyle="round",
+        self.stroke_item = self.canvas.create_line(0, 0, 0, 0, width=5, capstyle="round",
                                                    joinstyle="round", state="hidden")
         self.marker_item = self.canvas.create_image(0, 0, state="hidden", tags=("player",))
         self.rim_item = self.canvas.create_image(0, 0, anchor="nw")
@@ -1603,11 +1605,10 @@ class Desk:
     def paint_routes(self, canvas, routes, *, overlays=(), viewport=None):
         if viewport is None:
             scale, origin = canvas.width / MAP_SIZE, (0, 0)
-            width = max(3, round(canvas.width / 420))
+            width = max(4, round(canvas.width / 360))
         else:
             scale, origin = viewport
-            width = max(3, min(6, round(MAP_SIZE * scale / 420)))
-        spacing = max(36, MAP_SIZE * scale / 12)
+            width = max(4, min(7, round(MAP_SIZE * scale / 360)))
         left, top = origin
         draw = ImageDraw.Draw(canvas)
         paths = (*routes, *(track for layer in overlays for track in layer.get("tracks", ())))
@@ -1620,26 +1621,7 @@ class Desk:
                 radius = width / 2 + 1
                 draw.ellipse((x - radius, y - radius, x + radius, y + radius),
                              fill=route["color"], outline=outline, width=1)
-            segments = list(zip(points, points[1:]))
-            lengths = [math.dist(start, end) for start, end in segments]
-            total = sum(lengths)
-            if total < 14:
-                continue
-            skip = min(spacing, total) / 2
-            for (start, end), length in zip(segments, lengths):
-                if length == 0:
-                    continue
-                while skip < length:
-                    ux, uy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
-                    x, y = start[0] + ux * skip, start[1] + uy * skip
-                    s = width * 1.35
-                    chevron = [(x - ux*s - uy*s, y - uy*s + ux*s),
-                               (x + ux*s, y + uy*s),
-                               (x - ux*s + uy*s, y - uy*s - ux*s)]
-                    draw.line(chevron, fill=ROUTE_OUTLINE, width=max(4, width), joint="curve")
-                    draw.line(chevron, fill=ROUTE_HIGHLIGHT, width=max(2, width - 2), joint="curve")
-                    skip += spacing
-                skip -= length
+            total = sum(math.dist(start, end) for start, end in zip(points, points[1:]))
             if total >= 24:
                 x, y = points[0]
                 radius = width / 2 + 2.5
@@ -1663,6 +1645,7 @@ class Desk:
             self.canvas.itemconfigure(self.rim_item, image=self.rim_photo)
             self.stage_key = stage_key
         self.draw_map_layer(width, height, center)
+        self.draw_coverage_range()
         if self.stroke and len(self.stroke) >= 2:
             line = np.ravel(np.asarray(self.stroke) * self.scale + self.origin)
             self.canvas.coords(self.stroke_outline, *line)
@@ -1761,6 +1744,20 @@ class Desk:
         self.canvas.coords(self.marker_item, x, y)
         self.canvas.itemconfigure(self.marker_item, state="normal")
 
+    def draw_coverage_range(self):
+        position = self.display_fix.position if self.display_fix is not None else None
+        if (self.sweep is None or not self.sweep.visible or self.source_mode == DRAFT_MAP
+                or not position or position[0] != self.region):
+            self.canvas.itemconfigure(self.coverage_range_outline, state="hidden")
+            self.canvas.itemconfigure(self.coverage_range_item, state="hidden")
+            return
+        x, y = np.array(position[1:]) * self.scale + self.origin
+        radius = self.sweep.mount_radius / MAP_SCALE[self.region] * self.scale
+        bounds = x - radius, y - radius, x + radius, y + radius
+        for item in (self.coverage_range_outline, self.coverage_range_item):
+            self.canvas.coords(item, *bounds)
+            self.canvas.itemconfigure(item, state="normal")
+
     def draw_scale(self, height):
         draw_key = self.region, self.scale, height, self.map_inset
         if draw_key == self.scale_drawn:
@@ -1829,9 +1826,13 @@ class Desk:
         if visible != self.record.get():
             self.record.set(visible)
             self.toggle_sweep()
-            return
-        self.sweep_dirty = True
-        self.invalidate()
+        else:
+            self.sweep_dirty = True
+            self.invalidate()
+        if visible and self.source_mode == DRAFT_MAP:
+            self.notice.set("覆盖已开启 · 退出画线后显示")
+        elif visible and not self.sweep.strokes.get(self.region):
+            self.notice.set("覆盖已开启 · 当前区域定位后开始记录")
 
     def clear_coverage(self):
         region = self.region
