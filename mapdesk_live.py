@@ -58,6 +58,7 @@ class WindowFrames:
         self.hwnd = None
         self.control = None
         self.latest = None
+        self.sampled_at = None
         self.next_search = 0
         self.started = 0
         self.mode = "窗口捕获"
@@ -92,6 +93,7 @@ class WindowFrames:
 
     def grab(self):
         now = monotonic()
+        self.sampled_at = None
         if now >= self.next_search:
             hwnd = find_game_window()
             if hwnd != self.hwnd:
@@ -103,6 +105,7 @@ class WindowFrames:
         last = self.latest
         if last is not None and now - last[0] <= 1.7:
             self.mode = "窗口捕获"
+            self.sampled_at = last[0]
             frame = last[1]
             left, top, width, height = rect
             if frame.shape[:2] != (height, width):
@@ -122,7 +125,9 @@ class WindowFrames:
             self.mode = "屏幕捕获（仅可见区域）"
             left, top, width, height = rect
             with ImageGrab.grab((left, top, left + width, top + height), all_screens=True) as image:
-                return np.ascontiguousarray(np.asarray(image)[:, :, ::-1]), self.mode
+                pixels = np.ascontiguousarray(np.asarray(image)[:, :, ::-1])
+            self.sampled_at = monotonic()
+            return pixels, self.mode
         except OSError:
             return None, "暂时无法捕获游戏画面"
 
@@ -243,6 +248,7 @@ def worker(executable, options, publish, stop, log_path):
         size = None
         future = None
         tracking_window = None
+        last_native_sample = None
         last_keys = None
         pressed_until = -1.
         try:
@@ -263,6 +269,10 @@ def worker(executable, options, publish, stop, log_path):
                     if detected_at is not None:
                         publish(("alert", detected_at))
                     if executable is None:
+                        if frame is not None and source.sampled_at == last_native_sample:
+                            stop.wait(max(0., TRACK_PERIOD - (perf_counter() - started)))
+                            continue
+                        last_native_sample = source.sampled_at
                         fix = None
                         if native and frame is not None:
                             context = source.hwnd, frame.shape[:2]
@@ -296,7 +306,7 @@ def worker(executable, options, publish, stop, log_path):
                             if angle is not None:
                                 last_heading, heading_at = angle, tick
                             angle = last_heading if tick - heading_at <= native.HOLD_SECONDS else None
-                            data = LiveFrame("已定位", source.mode, fix, angle, sampled_at)
+                            data = LiveFrame("已定位", source.mode, fix, angle, source.sampled_at)
                             if options.get("sweep"):
                                 keys = source.character_keys()
                                 switched = bool(keys and (keys[1] or (last_keys is not None and keys[0] - last_keys)))

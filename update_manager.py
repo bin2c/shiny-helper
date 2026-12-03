@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from mapdesk_routes import atomic_json, read_json
 
 
-VERSION = '0.1.9'
+VERSION = '0.1.10'
 EXE_NAME = 'Shiny.helper.exe'
 GITHUB_RELEASE = 'https://api.github.com/repos/bin2c/shiny-helper/releases/latest'
 MAX_EXE_SIZE = 512 * 1024 * 1024

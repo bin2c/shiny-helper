@@ -84,6 +84,7 @@ class TerrainTracker:
     SEARCH_RESULT_SECONDS = 8.0
     GLOBAL_SCALES = (51, 53, 55)
     EXTRA_SCALES = (47, 49, 57, 59)
+    HUD_MARGIN = np.ones((3, 3), np.uint8)
 
     def __init__(self, maps):
         self.maps = {}
@@ -91,7 +92,8 @@ class TerrainTracker:
             # Exclude the dark outlines of printed place names before downsampling.
             dark = (image.max(axis=2) < 48).astype(np.uint8)
             dark = cv2.dilate(dark, np.ones((7, 7), np.uint8))
-            outside = np.all(image == (33, 39, 35), axis=2).astype(np.float32)
+            # Keep the padding out even after image compression changes its RGB values.
+            outside = (cv2.inRange(image, (30, 36, 32), (36, 42, 38)) > 0).astype(np.float32)
             outside = cv2.resize(outside, (1024, 1024), interpolation=cv2.INTER_AREA)
             valid = (cv2.resize(dark, (1024, 1024), interpolation=cv2.INTER_AREA) == 0).astype(np.float32)
             resized = cv2.resize(image, (1024, 1024), interpolation=cv2.INTER_AREA)
@@ -120,6 +122,19 @@ class TerrainTracker:
             return None
         return frame[y-radius:y+radius, x-radius:x+radius]
 
+    @classmethod
+    def terrain_mask(cls, template):
+        size = template.shape[0]
+        half = size // 2
+        mask = np.zeros((size, size), np.float32)
+        cv2.circle(mask, (half, half), int(size * .465), 1, -1)
+        cv2.circle(mask, (half, half), int(size * .12), 0, -1)
+        hsv = cv2.cvtColor(template, cv2.COLOR_BGR2HSV)
+        hud = cv2.inRange(hsv, (10, 90, 186), (38, 255, 255))
+        hud |= cv2.inRange(hsv, (0, 0, 220), (180, 68, 255))
+        mask[cv2.dilate(hud, cls.HUD_MARGIN) != 0] = 0
+        return mask
+
     def search(self, crop, region, scales, *, previous=None, radius=0, minimum=.69, margin=.055):
         layers = self.maps[region]
         left = top = 0
@@ -135,14 +150,17 @@ class TerrainTracker:
                 continue
             half = size // 2
             template = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
-            mask = np.zeros((size, size), np.float32)
-            cv2.circle(mask, (half,half), int(size*.465), 1, -1)
-            cv2.circle(mask, (half,half), int(size*.08), 0, -1)
+            mask = self.terrain_mask(template)
+            candidate_pixels = mask.sum()
+            if candidate_pixels < size * size * .33:
+                continue
+
             def corr(a,b):
                 return cv2.matchTemplate(a,b,cv2.TM_CCORR)
             count = np.maximum(corr(valid,mask),1)
-            candidate_pixels = mask.sum()
-            usable = (count >= candidate_pixels * .20) & (corr(outside, mask) <= candidate_pixels * .06)
+            centers = outside[half:half + count.shape[0], half:half + count.shape[1]]
+            usable = ((count >= candidate_pixels * .65) & (centers < .5)
+                      & (corr(outside, mask) <= candidate_pixels * .06))
             score = 0
             for ref, ref2, sample in zip((blue, chroma), (blue2, chroma2), self.terrain_channels(template)):
                 a, b = corr(ref, mask), corr(valid, sample * mask)
@@ -174,7 +192,7 @@ class TerrainTracker:
         recovering = age > self.HOLD_SECONDS
         radius = min(96 if recovering else 64, 7 + ceil(34 * age))
         hit = self.search(crop, anchor.region, (anchor.scale, anchor.scale - 2, anchor.scale + 2),
-                          previous=anchor, radius=radius, minimum=.70 if recovering else .61,
+                          previous=anchor, radius=radius, minimum=.70 if recovering else .65,
                           margin=.05 if recovering else .025)
         return self.accept(hit, now) if hit else None
 
@@ -192,7 +210,7 @@ class TerrainTracker:
         if proposal is None or now - sampled > self.SEARCH_RESULT_SECONDS:
             return None
         hit = self.search(crop, proposal.region, (proposal.scale,), previous=proposal,
-                          radius=min(96, 7 + ceil(34 * (now - sampled))), minimum=.66, margin=.04)
+                          radius=min(96, 7 + ceil(34 * (now - sampled))), minimum=.69, margin=.04)
         if hit is None:
             self.candidate = None
             return None
