@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="assets/readme-banner.svg" alt="Shiny helper · 蓝色星原外置地图助手" width="760">
+  <a href="https://wiki.biligame.com/ap/%E5%B0%8F%E6%98%9F%E5%96%B5"><img src="https://patchwiki.biligame.com/images/ap/8/80/r30s6lspz0azkenoe1nyp8fj1ug1ods.png" alt="小星喵" width="160"></a>
 </p>
+
+<h1 align="center">Shiny helper</h1>
 
 <p align="center"><strong>《蓝色星原：旅谣》外置地图助手</strong><br>绿色便携 · 截屏定位 · 无注入 · 无游戏内存读写</p>
 
