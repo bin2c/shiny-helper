@@ -13,14 +13,14 @@ import sys
 from threading import Event, Thread
 from time import monotonic, perf_counter
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 from map_setup import resolve_map_source
-from mapdesk_live import LiveFrame, WEAK_TRACKING, use_map_modules, worker
+from mapdesk_live import LiveFrame, WEAK_TRACKING, use_map_modules, visible_client, worker
 from mapdesk_routes import (HD_SIZE, MAP_SIZE, PALETTE, REDRAW_REVISION, REGIONS, atomic_json, coordinate_import,
                             import_image, make_route, merge_by_id, overlay_image, read_json,
                             overlay_tracks, read_route_png, repair_route_layer, RouteGapError,
@@ -30,9 +30,10 @@ from run import APP_DIR, HERE
 from shiny_color import RouteColorDialog
 from shiny_glass import (ACCENT, ATTENTION, EDGE, ERROR, FIELD, MUTED, PANEL, SHELL, TEXT,
                          GlassStrip, Pill, frost, map_stage)
-from shiny_shell import attach_window, launch_as_admin, set_process_identity
+from shiny_shell import attach_window, launch_as_admin, move_window, set_process_identity, window_origin
 from watch import popup
-from auto_keys import AutoKeys, NEEDS_ELEVATION
+from auto_keys import AutoKeys, NEEDS_ELEVATION, find_game_window
+from update_manager import CHECK_INTERVAL_MS, PortableUpdater, VERSION, gitee_repository
 
 
 DATA = APP_DIR / "mapdesk_data"
@@ -240,6 +241,14 @@ class Desk:
             lambda reason: self.events.put(("route-finished", reason)))
         self.needs_redraw = False
         self.redraw_job = None
+        self.updater = None
+        if connect and getattr(sys, "frozen", False):
+            try:
+                repository = gitee_repository(read_json(HERE / "assets" / "update-source.json").get("gitee", ""))
+            except (OSError, ValueError):
+                repository = ""
+            self.updater = PortableUpdater(self.directory, LAUNCHER,
+                                           lambda text: self.events.put(("update-status", text)), repository)
         self.setup()
         if self.startup_map in self.named_maps:
             self.open_named_map(self.startup_map)
@@ -258,6 +267,10 @@ class Desk:
             Thread(target=worker, args=(executable, self.options, self.events.put, self.stop, log_path),
                    daemon=True).start()
         self.tick_job = root.after(LIVE_UI_POLL_MS, self.tick)
+        if self.updater:
+            if result := self.updater.previous_result():
+                self.notice.set(result)
+            self.update_job = root.after(2500, self.check_updates)
 
     def setup(self):
         root = self.root
@@ -292,7 +305,9 @@ class Desk:
         self.docked = tk.BooleanVar(value=False)
         self.drawing = tk.BooleanVar(value=False)
         self.sidebar_visible = True
-        self.map_fullscreen = False
+        self.floating_restore = None
+        self.floating_geometry = None
+        self.floating_drag = None
         radius = self.sweep.mount_radius if self.sweep else MOUNT_SWEEP_RADIUS
         self.mount_radius_input = tk.StringVar(value=f"{radius:g}")
         self.color = PALETTE[0]
@@ -320,10 +335,12 @@ class Desk:
             self.brandmark = ImageTk.PhotoImage(icon.resize((38, 38), Image.Resampling.LANCZOS), master=root)
         top.create_image(29, 27, image=self.brandmark)
         top.create_text(55, 27, text=TITLE, anchor="w", fill=TEXT, font=("Segoe UI", 16, "bold"))
+        top.mount_right(Pill(top, "悬浮窗 F12", self.toggle_floating_map, width=101))
         top.mount_right(Pill(top, "单屏置顶", self.dock, self.docked))
         self.sidebar_toggle = Pill(top, "收起侧栏", self.toggle_sidebar, width=86)
         top.mount_right(self.sidebar_toggle)
-        top.mount_right(Pill(top, "铺满窗口 F10", self.toggle_map_fullscreen, width=111))
+        if self.updater:
+            top.mount_right(Pill(top, "更新", self.update_menu, width=60))
         body = self.body = tk.Frame(root, bg=SHELL)
         status = self.status_bar = GlassStrip(root, 46, backdrop, 6)
         status.pack(side="bottom", fill="x", padx=12, pady=(0, 10))
@@ -429,9 +446,6 @@ class Desk:
         self.scale_item = self.canvas.create_image(0, 0, anchor="nw")
         self.scale_text = self.canvas.create_text(0, 0, fill=TEXT, anchor="w", font=("Microsoft YaHei UI", 8))
         self.scale_rule = self.canvas.create_line(0, 0, 0, 0, fill=ACCENT, width=2)
-        exit_fullscreen = Pill(self.canvas, "恢复布局 F10", self.toggle_map_fullscreen, width=111)
-        self.fullscreen_exit_item = self.canvas.create_window(0, 0, anchor="ne", window=exit_fullscreen,
-                                                             state="hidden")
         self.canvas.bind("<Configure>", lambda event: self.invalidate())
         self.canvas.bind("<MouseWheel>", self.zoom_at_mouse)
         for number in (1, 3):
@@ -451,9 +465,9 @@ class Desk:
         self.notice.trace_add("write", lambda *_: status.itemconfigure(notice, text=self.notice.get()))
         root.bind("<Control-z>", self.undo)
         root.bind("<Control-s>", lambda event: self.save_edit())
-        root.bind("<Escape>", self.exit_map_fullscreen)
-        if not self.connected or self.routes_only:
-            root.bind("<F10>", lambda _event: self.toggle_map_fullscreen())
+        root.bind("<Escape>", self.exit_floating_map)
+        if not self.connected or (self.routes_only and not self.native_map):
+            root.bind("<F12>", lambda _event: self.toggle_floating_map())
 
     @staticmethod
     def section(side, title, y, divider=False):
@@ -474,7 +488,7 @@ class Desk:
         self.sidebar_toggle.focus_set()
 
     def update_map_layout(self):
-        if self.map_fullscreen:
+        if self.map_only:
             self.sidebar_rail.pack_forget()
             self.canvas.pack_configure(padx=0, pady=0)
         elif self.sidebar_visible:
@@ -484,25 +498,90 @@ class Desk:
             self.sidebar_rail.pack_forget()
             self.canvas.pack_configure(padx=12, pady=10)
 
-    def toggle_map_fullscreen(self):
-        self.map_fullscreen = not self.map_fullscreen
-        if self.map_fullscreen:
+    @property
+    def map_only(self):
+        return self.floating_restore is not None
+
+    def apply_map_layout(self):
+        if self.map_only:
             self.top_bar.pack_forget()
             self.status_bar.pack_forget()
-        else:
+        elif not self.top_bar.winfo_manager():
             self.top_bar.pack(before=self.body, fill="x", padx=12, pady=(10, 0))
             self.status_bar.pack(before=self.body, side="bottom", fill="x", padx=12, pady=(0, 10))
         self.update_map_layout()
-        self.canvas.itemconfigure(self.fullscreen_exit_item, state="normal" if self.map_fullscreen else "hidden")
         for item in (self.stage_item, self.rim_item):
-            self.canvas.itemconfigure(item, state="hidden" if self.map_fullscreen else "normal")
+            self.canvas.itemconfigure(item, state="hidden" if self.map_only else "normal")
         self.canvas.focus_set()
         self.invalidate()
+
+    def toggle_floating_map(self):
+        root = self.root
+        remembered_origin = None
+        self.floating_drag = None
+        if self.floating_restore is not None:
+            self.floating_geometry = root.winfo_width(), root.winfo_height(), window_origin(root)
+            geometry, minimum, topmost, window_state = self.floating_restore
+            self.floating_restore = None
+            root.minsize(*minimum)
+            root.attributes("-topmost", topmost)
+        else:
+            self.floating_restore = root.geometry(), root.minsize(), root.attributes("-topmost"), root.state()
+            width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+            client = visible_client(find_game_window())
+            hud_size = round(246 * min(client[2] / 2560, client[3] / 1440)) if client else 0
+            limit = min(width - 48, height - 90)
+            minimum = min(limit, max(310, hud_size + 24))
+            size = min(limit, max(380, minimum, round(height * .28)))
+            if root.state() != "normal":
+                root.state("normal")
+            root.minsize(minimum, minimum)
+            root.attributes("-topmost", True)
+            if self.floating_geometry is None:
+                geometry = f"{size}x{size}+{max(0, width - size - 32)}+115"
+            else:
+                saved_width, saved_height, remembered_origin = self.floating_geometry
+                geometry = f"{max(saved_width, minimum)}x{max(saved_height, minimum)}"
+            window_state = "normal"
+        self.apply_map_layout()
+        root.update_idletasks()
+        root.geometry(geometry)
+        if root.state() != window_state:
+            root.state(window_state)
+        if remembered_origin is not None:
+            root.update_idletasks()
+            move_window(root, *remembered_origin)
         return "break"
 
-    def exit_map_fullscreen(self, _event=None):
-        if self.map_fullscreen:
-            return self.toggle_map_fullscreen()
+    def exit_floating_map(self, _event=None):
+        if self.floating_restore is not None:
+            return self.toggle_floating_map()
+
+    def check_updates(self):
+        self.updater.check()
+        self.update_job = self.root.after(CHECK_INTERVAL_MS, self.check_updates)
+
+    def update_menu(self):
+        enabled = "关闭自动更新" if self.updater.automatic else "开启自动更新"
+        self.menu(((f"检查更新 · v{VERSION}", lambda: self.updater.check(manual=True)),
+                   ("设置 Gitee 镜像", self.set_update_repository),
+                   (enabled, lambda: self.configure_updates(self.updater.repository, not self.updater.automatic))))
+
+    def set_update_repository(self):
+        repository = simpledialog.askstring("更新来源", "输入 Gitee 仓库地址，留空使用 GitHub。",
+                                            initialvalue=self.updater.repository, parent=self.root)
+        if repository is not None:
+            self.configure_updates(repository, self.updater.automatic)
+
+    def configure_updates(self, repository, automatic):
+        try:
+            self.updater.configure(repository, automatic)
+        except (OSError, ValueError) as error:
+            self.notice.set(str(error))
+            return
+        provider = "Gitee" if self.updater.repository else "GitHub"
+        self.notice.set(f"{provider} · 自动更新{'已开启' if automatic else '已关闭'}")
+        self.updater.check()
 
     def dock(self):
         self.root.attributes("-topmost", self.docked.get())
@@ -1024,14 +1103,14 @@ class Desk:
 
     @property
     def map_inset(self):
-        return 0 if self.map_fullscreen else MAP_INSET
+        return 0 if self.map_only else MAP_INSET
 
     def view_scale(self, width, height):
-        span = max(width, height) if self.map_fullscreen else min(width, height) - 2 * MAP_INSET
+        span = max(width, height) if self.map_only else min(width, height) - 2 * MAP_INSET
         return max(1, span) * self.zoom / MAP_SIZE
 
     def view_center(self, width, height, scale):
-        if not self.map_fullscreen:
+        if not self.map_only:
             return self.center
         half_span = np.array([width, height]) / (2 * scale)
         return np.clip(self.center, half_span, MAP_SIZE - half_span)
@@ -1054,6 +1133,10 @@ class Desk:
         return "break"
 
     def mouse_down(self, event):
+        if self.map_only and event.num == 1:
+            left, top = window_origin(self.root)
+            self.floating_drag = event.x_root - left, event.y_root - top
+            return "break"
         self.last_point = np.array([event.x, event.y])
         if self.drawing.get() and event.num == 1:
             location = self.world(event.x, event.y)
@@ -1062,6 +1145,10 @@ class Desk:
                 self.stroke = [location]
 
     def mouse_drag(self, event):
+        if self.floating_drag is not None:
+            dx, dy = self.floating_drag
+            move_window(self.root, event.x_root - dx, event.y_root - dy)
+            return "break"
         current = np.array([event.x, event.y])
         if self.stroke is not None:
             point = self.world(event.x, event.y)
@@ -1075,7 +1162,10 @@ class Desk:
         self.last_point = current
         self.invalidate()
 
-    def mouse_up(self, _event):
+    def mouse_up(self, event):
+        if self.floating_drag is not None and event.num == 1:
+            self.floating_drag = None
+            return "break"
         if self.stroke is not None and len(self.stroke) >= 2:
             points = cv2.approxPolyDP(np.float32(self.stroke), 5, False).reshape(-1, 2)
             if len(points) >= 2:
@@ -1455,9 +1545,7 @@ class Desk:
         center = self.view_center(width, height, self.scale)
         self.origin = np.array([width / 2, height / 2]) - center * self.scale
         stage_key = self.region, width, height
-        if self.map_fullscreen:
-            self.canvas.coords(self.fullscreen_exit_item, width - 14, 14)
-        elif stage_key != self.stage_key:
+        if not self.map_only and stage_key != self.stage_key:
             stage, rim = map_stage(self.base[self.region], width, height, MAP_INSET)
             self.stage_photo = ImageTk.PhotoImage(stage, master=self.canvas)
             self.rim_photo = ImageTk.PhotoImage(rim, master=self.canvas)
@@ -1725,7 +1813,7 @@ class Desk:
 
     def tick(self):
         live = None
-        run_toggle = follow_toggle = fullscreen_toggle = False
+        run_toggle = follow_toggle = floating_toggle = False
         alert_seen = False
         try:
             while True:
@@ -1742,8 +1830,10 @@ class Desk:
                         run_toggle = not run_toggle
                     elif value == "F9":
                         follow_toggle = not follow_toggle
-                    elif value == "F10":
-                        fullscreen_toggle = not fullscreen_toggle
+                    elif value == "F12":
+                        floating_toggle = not floating_toggle
+                elif kind == "update-status":
+                    self.notice.set(value)
                 elif kind == "autokeys":
                     self.auto_key_status = value
                     self.update_follow_run_panel()
@@ -1784,8 +1874,8 @@ class Desk:
             pass
         if live is not None:
             self.update_live(live)
-        if fullscreen_toggle:
-            self.toggle_map_fullscreen()
+        if floating_toggle:
+            self.toggle_floating_map()
         if run_toggle:
             if self.follow_run.get() or self.route_pending:
                 self.stop_follow_from_hotkey()
@@ -1823,6 +1913,9 @@ class Desk:
         self.publish_position()
         self.save_alert_count()
         self.save_sweep()
+        if self.updater:
+            self.root.after_cancel(self.update_job)
+            self.updater.on_exit()
         self.root.destroy()
 
 

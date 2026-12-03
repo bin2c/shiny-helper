@@ -1,4 +1,4 @@
-## Shiny helper v0.1.4
+## Shiny helper v0.1.6
 
 下载 `Shiny.helper.exe` 后双击即可打开。两张底图、扫图路线、定位代码、闪光模板和提示音均已内置，首次启动无需联网。
 
@@ -6,6 +6,8 @@
 - 闪光提醒内置识别模板与提示音，打开「实时监控」即可使用。
 - 「新芽山谷扫图路线」和「弗利斯扫图路线」各内置三条分段，可在「地图与路线」选择。
 - 独立定位直接使用包内底图，人物箭头随朝向旋转。短暂失配时保留最后确认的位置最多两秒。
+- 右上角的「悬浮窗 F12」可打开置顶的纯地图小窗。左键拖动窗口，拖边缘或角落调整大小，右键平移地图。
+- 启动时在后台检查更新，下载并校验完成后在退出时替换 EXE。可在「更新」菜单设置 Gitee 镜像，默认使用 GitHub Releases。
 - ZIP 内含同一个 EXE、说明和开源依赖许可证。EXE 与 ZIP 的校验值见 `SHA256SUMS.txt`。
 
 [使用说明](https://github.com/bin2c/shiny-helper#quickstart) · [问题反馈](https://github.com/bin2c/shiny-helper/issues/new)

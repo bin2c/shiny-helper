@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--routes-only", action="store_true", help="Build the standalone offline route viewer.")
     parser.add_argument("--player-maps", type=Path, help="Directory of calibrated region PNGs for the offline viewer.")
+    parser.add_argument("--gitee-repo", help="Default Gitee repository URL for portable updates.")
+    parser.add_argument("--release-bundle", action="store_true", help="Use the public EXE and ZIP filenames.")
     args = parser.parse_args()
     if sys.platform != "win32" or struct.calcsize("P") != 8 or sys.version_info[:2] != (3, 13):
         parser.error("Use Windows x64 and Python 3.13.")
@@ -73,9 +75,19 @@ def main():
         if args.player_maps:
             for region in ("xysg", "fls"):
                 command += ["--add-data", f"{args.player_maps.resolve() / (region + '.png')}:assets/player-maps"]
+        if args.gitee_repo:
+            from update_manager import gitee_repository
+            try:
+                repository = gitee_repository(args.gitee_repo)
+            except ValueError as error:
+                parser.error(str(error))
+            import json
+            update_source = work / "update-source.json"
+            update_source.write_text(json.dumps({"gitee": repository}), encoding="utf-8")
+            command += ["--add-data", f"{update_source}:assets"]
         subprocess.run([*command, str(entry)], cwd=ROOT, check=True)
         executable = work / "out" / "Shiny helper.exe"
-        if args.routes_only:
+        if args.routes_only and not args.release_bundle:
             print(shutil.copy2(executable, output / "Shiny.helper-routes.exe"), flush=True)
             return
         shutil.copy2(executable, output / "Shiny.helper.exe")

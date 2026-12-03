@@ -7,6 +7,25 @@ import uuid
 
 
 APP_ID = "ShinyHelper.Desktop.Map"
+USER32 = ct.windll.user32
+USER32.GetAncestor.argtypes = (wt.HWND, wt.UINT)
+USER32.GetAncestor.restype = wt.HWND
+USER32.GetWindowRect.argtypes = (wt.HWND, ct.POINTER(wt.RECT))
+USER32.SetWindowPos.argtypes = (wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT)
+
+
+def window_origin(root):
+    hwnd = USER32.GetAncestor(root.winfo_id(), 2)
+    bounds = wt.RECT()
+    if hwnd and USER32.GetWindowRect(hwnd, ct.byref(bounds)):
+        return bounds.left, bounds.top
+    return root.winfo_x(), root.winfo_y()
+
+
+def move_window(root, left, top):
+    hwnd = USER32.GetAncestor(root.winfo_id(), 2)
+    if hwnd:
+        USER32.SetWindowPos(hwnd, None, left, top, 0, 0, 0x0001 | 0x0004 | 0x0010)
 
 
 class Guid(ct.Structure):
@@ -51,10 +70,7 @@ def launch_as_admin(launcher, parameters):
 
 
 def attach_window(root, launcher):
-    get_ancestor = ct.windll.user32.GetAncestor
-    get_ancestor.argtypes = (wt.HWND, wt.UINT)
-    get_ancestor.restype = wt.HWND
-    hwnd = get_ancestor(root.winfo_id(), 2)
+    hwnd = USER32.GetAncestor(root.winfo_id(), 2)
     if not hwnd:
         return
 
