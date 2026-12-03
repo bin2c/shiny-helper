@@ -4,7 +4,7 @@
 
 <h1 align="center">Shiny helper</h1>
 
-<p align="center"><strong>《蓝色星原：旅谣》外置地图助手</strong><br>绿色便携 · 截屏定位 · 无注入 · 无游戏内存读写</p>
+<p align="center"><strong>支持自定义路线图的外置地图助手</strong><br>《蓝色星原：旅谣》 · 绿色便携 · 截屏定位 · 无注入 · 无游戏内存读写</p>
 
 <p align="center">
   <a href="https://github.com/bin2c/shiny-helper/releases/latest/download/shiny-helper-windows-x64.zip"><img src="https://img.shields.io/badge/下载-Windows%20x64-347866?style=for-the-badge" alt="下载 Windows x64"></a>
@@ -52,7 +52,8 @@
 | 功能 | 说明 |
 | --- | --- |
 | **实时大地图** | 从小地图画面定位，在外置窗口上显示角色位置和朝向 |
-| **路线编辑** | 将路线图片对齐到底图，也支持手绘、撤销、导出 PNG 或 JSON |
+| **支持导入自定义路线图** | 将路线图片对齐到底图，也可导入坐标 JSON 和轨迹 CSV |
+| **路线编辑** | 支持手绘、撤销、保存和导出 PNG 或 JSON |
 | **奇波覆盖** | 默认每 10 秒标记一次，骑乘半径可调，覆盖和今日提醒统计按北京时间 04:00 换日 |
 | **星彩／闪光提醒** | 识别画面中的标志后弹窗并提示音，可停止沿线跟跑 |
 | **单屏看图** | 支持置顶、折叠侧栏和让地图铺满助手当前窗口 |
