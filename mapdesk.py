@@ -50,8 +50,12 @@ NAMED_MAP_PREFIX = "路线图 · "
 IMPORT_IMAGE = "导入路线图片…"
 IMPORT_COORDS = "导入坐标或 JSON…"
 REFERENCE_DIR = APP_DIR / "references"
-PRESETS = {"新芽山谷扫图路线": ("xysg", REFERENCE_DIR / "新芽山谷_扫图路线_8192.png"),
-           "弗利斯扫图路线": ("fls", REFERENCE_DIR / "弗利斯_扫图路线_8192.png")}
+FULL_MAP_PRESETS = {"新芽山谷扫图路线": ("xysg", REFERENCE_DIR / "新芽山谷_扫图路线_8192.png"),
+                    "弗利斯扫图路线": ("fls", REFERENCE_DIR / "弗利斯_扫图路线_8192.png")}
+PRESETS = {**FULL_MAP_PRESETS,
+           "新芽山谷极简路线": ("xysg", REFERENCE_DIR / "新芽山谷_极简扫图路线_8192.png"),
+           "弗利斯极简路线": ("fls", REFERENCE_DIR / "弗利斯_极简扫图路线_8192.png"),
+           "幻蝶×影蝠定向路线": ("xysg", REFERENCE_DIR / "新芽山谷_幻蝶影蝠定向路线_8192.png")}
 MAP_SCALE = {"xysg": .25634765625, "fls": .30517578125, "xll": .1708984375}
 MAP_INSET = 14
 MAP_VIEW_MARGIN = 72
@@ -143,7 +147,15 @@ class Desk:
         self.overlay_images = {}
         self.repaired_overlays = {}
         self.preset_layers = {}
-        self.preset_routes, _ = coordinate_import(PRESET_DATA, next(iter(self.base)))
+        preset_data = read_json(PRESET_DATA)
+        full_routes, _ = route_collections(preset_data)
+        self.preset_routes = {name: full_routes.get(region, ()) for name, (region, _) in FULL_MAP_PRESETS.items()}
+        self.preset_overlays = {}
+        for name, preset in preset_data.get("presets", {}).items():
+            if name in PRESETS and PRESETS[name][0] == preset["region"]:
+                self.preset_routes[name] = [make_route(line["points"], line["color"], line["id"])
+                                            for line in preset["drawings"]]
+                self.preset_overlays[name] = preset.get("overlays", ())
         self.named_maps = {}
         self.named_view = None
         self.named_import_pending = False
@@ -1007,7 +1019,7 @@ class Desk:
         if name not in PRESETS:
             return False
         region = PRESETS[name][0]
-        return region in self.base and bool(self.preset_routes.get(region))
+        return region in self.base and bool(self.preset_routes.get(name))
 
     def preset_ready(self):
         name = self.source_mode
@@ -1112,7 +1124,7 @@ class Desk:
     def follow_player(self):
         if not self.follow.get():
             return
-        self.display_fix = self.last_fix if self.latest.state == WEAK_TRACKING else self.latest
+        self.display_fix = self.last_fix
         if self.last_point is None and self.display_fix and self.display_fix.position:
             region, x, y = self.display_fix.position
             if self.region != region:
@@ -1483,12 +1495,14 @@ class Desk:
         if self.source_mode == SAVED_LINES:
             return self.routes.get(self.region, ())
         if self.has_builtin_routes(self.source_mode):
-            return self.preset_routes[self.region]
+            return self.preset_routes[self.source_mode]
         return ()
 
     def visible_overlays(self):
         if self.named_view is not None:
             return self.named_view[2]
+        if self.has_builtin_routes(self.source_mode):
+            return self.preset_overlays.get(self.source_mode, ())
         preset = self.preset_layers.get(self.source_mode)
         if preset:
             return [preset]
@@ -1696,12 +1710,12 @@ class Desk:
         x, y = np.array(position[1:]) * self.scale + self.origin
         angle = display.heading
         step = None if angle is None else round(angle / 5) % 72
-        stale = self.latest.state == WEAK_TRACKING and self.follow.get()
+        stale = self.latest.position is None and self.follow.get()
         marker_key = step, stale
         if self.marker_photo is None or marker_key != self.marker_step:
             if self.routes_only:
                 marker = Image.new("RGBA", (88, 88))
-                fill = "#978A65" if stale or step is None else "#FFCD58"
+                fill = "#BDC8C5" if stale else "#FFCD58"
                 draw = ImageDraw.Draw(marker)
                 draw.polygon(((44, 11), (69, 65), (44, 54), (19, 65)), fill=fill,
                              outline="#202522", width=5)
@@ -1839,11 +1853,8 @@ class Desk:
             if self.record.get() and monotonic() - self.last_trace >= 1:
                 self.record_position(region, x, y)
         else:
-            if data.state == WEAK_TRACKING and self.last_fix is not None:
-                self.position_text.set("跟踪信号偏弱 · 显示上次位置")
-            else:
-                self.last_fix = None
-                self.position_text.set(data.state)
+            state = "跟踪信号偏弱" if data.state == WEAK_TRACKING else data.state
+            self.position_text.set(f"{state} · 显示上次位置" if self.last_fix else state)
         self.follow_player()
 
     def record_position(self, region, x, y):

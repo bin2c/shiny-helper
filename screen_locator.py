@@ -80,6 +80,8 @@ class TerrainMatch:
 
 class TerrainTracker:
     HOLD_SECONDS = 2.0
+    NEARBY_RECOVERY_SECONDS = 8.0
+    SEARCH_RESULT_SECONDS = 8.0
     GLOBAL_SCALES = (51, 53, 55)
     EXTRA_SCALES = (47, 49, 57, 59)
 
@@ -166,12 +168,14 @@ class TerrainTracker:
 
     def track(self, crop, now):
         age = now - self.last_at
-        if self.last is None or age > self.HOLD_SECONDS:
+        if self.last is None or age > self.NEARBY_RECOVERY_SECONDS:
             return None
         anchor = self.last
-        radius = min(64, 7 + ceil(34 * age))
+        recovering = age > self.HOLD_SECONDS
+        radius = min(96 if recovering else 64, 7 + ceil(34 * age))
         hit = self.search(crop, anchor.region, (anchor.scale, anchor.scale - 2, anchor.scale + 2),
-                          previous=anchor, radius=radius, minimum=.61, margin=.025)
+                          previous=anchor, radius=radius, minimum=.70 if recovering else .61,
+                          margin=.05 if recovering else .025)
         return self.accept(hit, now) if hit else None
 
     def find(self, crop):
@@ -183,10 +187,12 @@ class TerrainTracker:
         return None
 
     def confirm(self, proposal, crop, sampled, now):
-        if proposal is None or now - sampled > self.HOLD_SECONDS:
+        # A full-map search can take longer than the local tracking hold.
+        # Re-match its proposal against the current crop before accepting it.
+        if proposal is None or now - sampled > self.SEARCH_RESULT_SECONDS:
             return None
         hit = self.search(crop, proposal.region, (proposal.scale,), previous=proposal,
-                          radius=min(40, 7 + ceil(34 * (now - sampled))), minimum=.66, margin=.04)
+                          radius=min(96, 7 + ceil(34 * (now - sampled))), minimum=.66, margin=.04)
         if hit is None:
             self.candidate = None
             return None
