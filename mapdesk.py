@@ -79,11 +79,19 @@ FOLLOW_RUN_STATUS = {
     "send-failed": "Windows 未接收自动按键",
 }
 BEIJING = timezone(timedelta(hours=8))
+ROUTE_OUTLINE = "#101820"
+ROUTE_HIGHLIGHT = "#F4F8F8"
 
 
 def capture_day(stamp=None):
     stamp = datetime.now(BEIJING) if stamp is None else stamp.astimezone(BEIJING)
     return (stamp - timedelta(hours=4)).date().isoformat()
+
+
+def route_outline(color):
+    red, green, blue = bytes.fromhex(color[1:])
+    brightness = .2126 * red + .7152 * green + .0722 * blue
+    return ROUTE_HIGHLIGHT if brightness < 95 else ROUTE_OUTLINE
 
 
 def route_grid():
@@ -458,7 +466,10 @@ class Desk:
         self.canvas.pack(side="left", fill="both", expand=True, padx=(0, 12), pady=10)
         self.stage_item = self.canvas.create_image(0, 0, anchor="nw")
         self.map_item = self.canvas.create_image(0, 0, anchor="nw")
-        self.stroke_item = self.canvas.create_line(0, 0, 0, 0, width=4, state="hidden")
+        self.stroke_outline = self.canvas.create_line(0, 0, 0, 0, width=8, capstyle="round",
+                                                      joinstyle="round", state="hidden")
+        self.stroke_item = self.canvas.create_line(0, 0, 0, 0, width=4, capstyle="round",
+                                                   joinstyle="round", state="hidden")
         self.marker_item = self.canvas.create_image(0, 0, state="hidden", tags=("player",))
         self.rim_item = self.canvas.create_image(0, 0, anchor="nw")
         self.scale_item = self.canvas.create_image(0, 0, anchor="nw")
@@ -1580,18 +1591,28 @@ class Desk:
                 draw.ellipse((x - radius, y - radius, x + radius, y + radius),
                              fill=ATTENTION if boss else KIBO_POINT, outline=SHELL)
 
-    def paint_routes(self, canvas, routes):
-        size = canvas.width
+    def paint_routes(self, canvas, routes, *, viewport=None):
+        if viewport is None:
+            scale, origin = canvas.width / MAP_SIZE, (0, 0)
+            width = max(3, round(canvas.width / 420))
+        else:
+            scale, origin = viewport
+            width = max(3, min(6, round(MAP_SIZE * scale / 420)))
+        spacing = max(32, MAP_SIZE * scale / 13)
+        left, top = origin
         draw = ImageDraw.Draw(canvas)
-        factor = size / MAP_SIZE
         for route in routes:
-            points = [tuple(value * factor for value in pair) for pair in route["points"]]
-            width = max(2, round(size / 420))
-            draw.line(points, fill="#141B24", width=width + 3, joint="curve")
+            points = [(x * scale + left, y * scale + top) for x, y in route["points"]]
+            outline = route_outline(route["color"])
+            draw.line(points, fill=outline, width=width + 4, joint="curve")
             draw.line(points, fill=route["color"], width=width, joint="curve")
-            skip = 0.
-            for start, end in zip(points, points[1:]):
-                length = math.dist(start, end)
+            segments = list(zip(points, points[1:]))
+            lengths = [math.dist(start, end) for start, end in segments]
+            total = sum(lengths)
+            if total < 14:
+                continue
+            skip = min(spacing, total) / 2
+            for (start, end), length in zip(segments, lengths):
                 if length == 0:
                     continue
                 while skip < length:
@@ -1600,8 +1621,8 @@ class Desk:
                     s = width * 1.6
                     draw.polygon([(x + ux*s, y + uy*s),
                                   (x - ux*s - uy*s, y - uy*s + ux*s),
-                                  (x - ux*s + uy*s, y - uy*s - ux*s)], fill="#FFFFFF", outline="#141B24")
-                    skip += size / 13
+                                  (x - ux*s + uy*s, y - uy*s - ux*s)], fill=ROUTE_HIGHLIGHT, outline=ROUTE_OUTLINE)
+                    skip += spacing
                 skip -= length
 
     def redraw(self):
@@ -1623,20 +1644,18 @@ class Desk:
         self.draw_map_layer(width, height, center)
         if self.stroke and len(self.stroke) >= 2:
             line = np.ravel(np.asarray(self.stroke) * self.scale + self.origin)
+            self.canvas.coords(self.stroke_outline, *line)
+            self.canvas.itemconfigure(self.stroke_outline, fill=route_outline(self.color), state="normal")
             self.canvas.coords(self.stroke_item, *line)
             self.canvas.itemconfigure(self.stroke_item, fill=self.color, state="normal")
         else:
+            self.canvas.itemconfigure(self.stroke_outline, state="hidden")
             self.canvas.itemconfigure(self.stroke_item, state="hidden")
         self.draw_player()
         self.draw_scale(height)
 
-    def build_map_raster(self, size, region, overlays, routes):
-        terrain = self.terrain_image(region, size, overlays)
-        ink = None
-        if routes:
-            ink = Image.new("RGBA", terrain.size)
-            self.paint_routes(ink, routes)
-        return np.asarray(terrain), ink
+    def build_map_raster(self, size, region, overlays):
+        return np.asarray(self.terrain_image(region, size, overlays))
 
     def load_map_detail(self, source):
         self.detail_loading = True
@@ -1656,8 +1675,8 @@ class Desk:
             self.raster_key = source
             self.raster_levels = {MAP_OVERVIEW_SIZE: self.build_map_raster(MAP_OVERVIEW_SIZE, *source)}
             self.detail_failed = False
-        region, overlays, routes = source
-        if full_width > MAP_OVERVIEW_SIZE and (region in self.hd_base or overlays or routes):
+        region, overlays = source
+        if full_width > MAP_OVERVIEW_SIZE and (region in self.hd_base or overlays):
             if HD_SIZE in self.raster_levels:
                 return HD_SIZE
             if not self.detail_loading and not self.detail_failed:
@@ -1668,18 +1687,18 @@ class Desk:
         margin = MAP_VIEW_MARGIN
         routes = tuple(self.visible_routes())
         overlays = tuple(self.visible_overlays())
-        source = self.region, overlays, routes
+        source = self.region, overlays
         full_width = MAP_SIZE * self.scale
         raster_size = self.map_raster_size(source, full_width)
         sweep_version = self.sweep.version if self.sweep and self.sweep.visible and self.source_mode != DRAFT_MAP else None
-        key = source, raster_size, width, height, self.scale, sweep_version
+        key = source, routes, raster_size, width, height, self.scale, sweep_version
         if key == self.viewport_key:
             dx, dy = (self.viewport_center - center) * self.scale
             if max(abs(dx), abs(dy)) <= margin - 2:
                 self.canvas.coords(self.map_item, round(dx) - margin, round(dy) - margin)
                 return
 
-        terrain_pixels, route_ink = self.raster_levels[raster_size]
+        terrain_pixels = self.raster_levels[raster_size]
         ratio = raster_size / full_width
         size = width + 2 * margin, height + 2 * margin
         transform = (ratio, 0, -(self.origin[0] + margin) * ratio,
@@ -1689,9 +1708,7 @@ class Desk:
         left, top = self.world(-margin, -margin)
         right, bottom = self.world(width + margin, height + margin)
         image = self.sweep_image(Image.fromarray(pixels), (left, top, right, bottom), pixels=pixels)
-        if route_ink is not None:
-            ink = route_ink.transform(size, Image.Transform.AFFINE, transform, Image.Resampling.BILINEAR)
-            image.alpha_composite(ink)
+        self.paint_routes(image, routes, viewport=(self.scale, self.origin + margin))
         if self.frame_photo is not None and (self.frame_photo.width(), self.frame_photo.height()) == size:
             self.frame_photo.paste(image)
         else:
@@ -1718,7 +1735,7 @@ class Desk:
                 fill = "#BDC8C5" if stale else "#FFCD58"
                 draw = ImageDraw.Draw(marker)
                 draw.polygon(((44, 11), (69, 65), (44, 54), (19, 65)), fill=fill,
-                             outline="#202522", width=5)
+                             outline=ROUTE_OUTLINE, width=6)
                 if step is not None:
                     marker = marker.rotate(-step * 5, resample=Image.Resampling.BICUBIC)
                 marker = marker.resize((44, 44), Image.Resampling.LANCZOS)

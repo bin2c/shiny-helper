@@ -4,6 +4,9 @@ import cv2
 import numpy as np
 
 
+COVERAGE_EDGE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+
 class LocalSweep:
     def __init__(self, saved, scales):
         self.scales = scales
@@ -65,7 +68,14 @@ class LocalSweep:
 def color_coverage(image, mask, left, top, right, bottom):
     h,w = image.shape[:2]
     transform = np.float32([[(right-left)/(8*w),0,left/8],[0,(bottom-top)/(8*h),top/8]])
-    covered = cv2.warpAffine(mask, transform,(w,h),flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST)>0
+    outline = cv2.warpAffine(mask, transform, (w, h), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST)
+    covered = outline > 0
+    if not covered.any():
+        return image
+    outer = (cv2.dilate(outline, COVERAGE_EDGE, iterations=2) > 0) & ~covered
+    inner = covered & (cv2.erode(outline, COVERAGE_EDGE) == 0)
     result = image.copy()
-    result[covered] = image[covered]*.60 + np.array([130,210,90])*.40
+    result[covered] = image[covered] * .62 + np.array([204, 183, 56]) * .38
+    result[outer] = (49, 39, 16)
+    result[inner] = (242, 229, 117)
     return result
