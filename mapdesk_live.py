@@ -10,8 +10,13 @@ from logging.handlers import RotatingFileHandler
 import sys
 from time import monotonic, perf_counter
 
+import cv2
 import numpy as np
+from PIL import Image
+from screen_locator import TerrainTracker, minimap_heading
+from PIL import ImageGrab
 
+from auto_keys import USER32, find_game_window
 from mapdesk_routes import REGIONS, read_json
 from run import HERE, MapModules, MarkerDetector
 from watch import AlertGate
@@ -20,6 +25,22 @@ from watch import AlertGate
 WEAK_TRACKING = "跟踪中(弱)"
 TRACK_PERIOD = .08
 MARKER_PERIOD = .45
+CHARACTER_KEYS = (0x31, 0x32, 0x33)
+USER32.GetClientRect.argtypes = (wt.HWND, ct.POINTER(wt.RECT))
+USER32.ClientToScreen.argtypes = (wt.HWND, ct.POINTER(wt.POINT))
+USER32.IsIconic.argtypes = (wt.HWND,)
+
+
+def visible_client(hwnd):
+    bounds = wt.RECT()
+    origin = wt.POINT()
+    if (not hwnd or USER32.IsIconic(hwnd) or not USER32.GetClientRect(hwnd, ct.byref(bounds))
+            or not USER32.ClientToScreen(hwnd, ct.byref(origin))):
+        return None
+    width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+    if width > 0 and height > 0:
+        return origin.x, origin.y, width, height
+    return None
 
 
 @dataclass(frozen=True)
@@ -34,11 +55,6 @@ class LiveFrame:
 class WindowFrames:
     def __init__(self):
         sys.path.append(str(HERE / "mapdesk_deps"))
-        from bsm import capture
-        import mss
-
-        self.windows = capture
-        self.screen = mss.mss()
         self.hwnd = None
         self.control = None
         self.latest = None
@@ -77,11 +93,11 @@ class WindowFrames:
     def grab(self):
         now = monotonic()
         if now >= self.next_search:
-            hwnd = self.windows.find_game()
+            hwnd = find_game_window()
             if hwnd != self.hwnd:
                 self.switch(hwnd, now)
             self.next_search = now + 1
-        rect = self.windows.window_client(self.hwnd) if self.hwnd else None
+        rect = visible_client(self.hwnd)
         if not rect:
             return None, "等待游戏窗口"
         last = self.latest
@@ -100,23 +116,26 @@ class WindowFrames:
             return frame, self.mode
         if now - self.started < 2:
             return None, "等待游戏画面"
-        if self.windows.foreground() != self.hwnd:
+        if USER32.GetForegroundWindow() != self.hwnd:
             return None, "屏幕捕获模式 · 请切回游戏"
         try:
             self.mode = "屏幕捕获（仅可见区域）"
-            return self.windows.Capture._grab(
-                self, dict(zip(("left", "top", "width", "height"), rect))
-            ), self.mode
+            left, top, width, height = rect
+            with ImageGrab.grab((left, top, left + width, top + height), all_screens=True) as image:
+                return np.ascontiguousarray(np.asarray(image)[:, :, ::-1]), self.mode
         except OSError:
             return None, "暂时无法捕获游戏画面"
 
     def close(self):
         if self.control is not None:
             self.control.stop()
-        self.screen.close()
 
     def character_keys(self):
-        return self.windows.Capture.character_keys(self)
+        if USER32.GetForegroundWindow() != self.hwnd:
+            return None
+        states = {key: USER32.GetAsyncKeyState(key) for key in CHARACTER_KEYS}
+        return {key for key, state in states.items() if state & 0x8000}, any(
+            state & 1 for state in states.values())
 
 
 class MarkerScan:
@@ -183,28 +202,45 @@ def worker(executable, options, publish, stop, log_path):
         publish(("live", data))
 
     try:
-        use_map_modules(executable)
-        from bsm import calibrate, heading, locator, mapdata
+        if executable is not None:
+            use_map_modules(executable)
+            from bsm import calibrate, heading, locator, mapdata
 
-        maps = {}
-        cache = executable.parent / "maps" / "cache"
-        for key in REGIONS:
-            if not (cache / f"{key}_z7_d8.png").is_file():
-                continue
-            data = mapdata.MapData.__new__(mapdata.MapData)
-            data.region, data.cache = key, cache
-            data._load_cache()
-            maps[key] = data
-        matcher = locator.Matcher(maps)
-        tracker = locator.Tracker(matcher, None)
-        settings = executable.parent / "config.json"
-        calibration = read_json(settings).get("calibration", {}) if settings.is_file() else {}
+            maps = {}
+            cache = executable.parent / "maps" / "cache"
+            for key in REGIONS:
+                if not (cache / f"{key}_z7_d8.png").is_file():
+                    continue
+                data = mapdata.MapData.__new__(mapdata.MapData)
+                data.region, data.cache = key, cache
+                data._load_cache()
+                maps[key] = data
+            matcher = locator.Matcher(maps)
+            tracker = locator.Tracker(matcher, None)
+            settings = executable.parent / "config.json"
+            calibration = read_json(settings).get("calibration", {}) if settings.is_file() else {}
+        native = None
+        if executable is None:
+            native_maps = {}
+            for region in REGIONS:
+                path = HERE / "assets" / "player-maps" / f"{region}.png"
+                if path.is_file():
+                    with Image.open(path) as image:
+                        native_maps[region] = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+            if native_maps:
+                native = TerrainTracker(native_maps)
+        next_native_search = 0.
+        last_heading = None
+        heading_at = float('-inf')
         marker_dir = log_path.parent / "markers"
+        if not any(marker_dir.glob("*.png")):
+            marker_dir = HERE / "assets" / "markers"
         source = WindowFrames()
         next_calibration = 0
         circle = None
         size = None
         future = None
+        tracking_window = None
         last_keys = None
         pressed_until = -1.
         try:
@@ -218,12 +254,61 @@ def worker(executable, options, publish, stop, log_path):
                     if options["monitor"] and alert_scan is None:
                         try:
                             alert_scan = MarkerScan(MarkerDetector(marker_dir, .79, True), marker_checks)
-                        except (OSError, ValueError):
+                        except (OSError, ValueError, cv2.error) as error:
                             options["monitor"] = False
-                            publish(("monitor-error", "请将裁好的标志 PNG 放入 mapdesk_data/markers，再开启监控"))
+                            publish(("monitor-error", f"闪光模板加载失败 · {error}"))
                     detected_at = alert_scan.sample(frame, tick, options["monitor"]) if alert_scan else None
                     if detected_at is not None:
                         publish(("alert", detected_at))
+                    if executable is None:
+                        fix = None
+                        if native and frame is not None:
+                            context = source.hwnd, frame.shape[:2]
+                            if context != tracking_window:
+                                tracking_window = context
+                                native.reset()
+                                heading_at = float('-inf')
+                                if future is not None:
+                                    task, _ = future
+                                    task.cancel()
+                                    future = task, None
+                                next_native_search = 0.
+                            crop = native.minimap(frame)
+                            if crop is not None:
+                                fix = native.track(crop, tick)
+                                if fix is None and native.candidate is not None:
+                                    proposal, sampled = native.candidate
+                                    native.candidate = None if tick - sampled > native.HOLD_SECONDS else native.candidate
+                                    if native.candidate:
+                                        fix = native.confirm(proposal, crop, sampled, tick)
+                                if future is not None and future[0].done():
+                                    task, captured = future
+                                    future = None
+                                    if fix is None and captured is not None:
+                                        fix = native.confirm(task.result(), crop, captured, tick)
+                                if fix is None and native.candidate is None and future is None and tick >= next_native_search:
+                                    future = searches.submit(native.find, crop.copy()), tick
+                                    next_native_search = tick + .5
+                        if fix:
+                            angle = minimap_heading(crop)
+                            if angle is not None:
+                                last_heading, heading_at = angle, tick
+                            angle = last_heading if tick - heading_at <= native.HOLD_SECONDS else None
+                            data = LiveFrame("已定位", source.mode, fix, angle, sampled_at)
+                            if options.get("sweep"):
+                                keys = source.character_keys()
+                                switched = bool(keys and (keys[1] or (last_keys is not None and keys[0] - last_keys)))
+                                last_keys = keys[0] if keys else None
+                                publish(("sweep", (data, switched, tick)))
+                        elif native and tick - native.last_at <= native.HOLD_SECONDS:
+                            data = LiveFrame(WEAK_TRACKING, source.mode)
+                        elif frame is not None:
+                            data = LiveFrame("正在重新定位" if native else "离线路线 · 游戏画面已连接", source.mode)
+                        else:
+                            data = LiveFrame(state, source.mode)
+                        send_live(data)
+                        stop.wait(max(0., TRACK_PERIOD - (perf_counter() - started)))
+                        continue
                     keys = source.character_keys() if frame is not None and options.get("sweep") else None
                     if keys is None:
                         last_keys, pressed_until = None, -1.
@@ -233,19 +318,21 @@ def worker(executable, options, publish, stop, log_path):
                             pressed_until = tick + 1
                         last_keys = down
                     if frame is None:
-                        if tracker.visible:
-                            tracker = locator.Tracker(matcher, None)
-                            future = None
+                        tracking_window = None
                         send_live(LiveFrame(state, source.mode))
                         stop.wait(.15)
                         continue
                     height, width = frame.shape[:2]
-                    if size != (width, height):
+                    if size != (width, height) or tracking_window != source.hwnd:
                         size = (width, height)
+                        tracking_window = source.hwnd
                         cached = calibration.get(f"{width}x{height}") or calibrate.prior_circle(width, height)
                         circle = tuple(cached[:3])
                         tracker = locator.Tracker(matcher, None)
-                        future = None
+                        if future is not None:
+                            task, _, _ = future
+                            task.cancel()
+                            future = task, None, None
                         next_calibration = 0
                     mini = calibrate.crop_roi(frame, calibrate.roi_bounds(*circle))
                     fix, state, _ = tracker.step(mini, tick)
@@ -255,27 +342,18 @@ def worker(executable, options, publish, stop, log_path):
                         if new_circle is not None:
                             # The result adds a confidence score. The next calibration expects geometry only.
                             circle = tuple(new_circle[:3])
-                    if future is not None and future.done():
-                        vote, captured, region = future.result()
+                    if future is not None and future[0].done():
+                        task, captured, region = future
                         future = None
-                        if tracker.visible and tick - captured < 5:
-                            locked = tracker.verify_search(vote, mini, tick, captured, region)
+                        if captured is not None and tracker.visible and tick - captured < 5:
+                            locked = tracker.verify_search(task.result(), mini, tick, captured, region)
                             if locked is not None:
                                 fix, state = locked, "已定位"
                     if tracker.visible and fix is None and future is None and tracker.search_due(tick):
                         region = tracker.search_region
 
-                        def search(sample, when, hint):
-                            result = matcher.global_search(sample, locator.SCALES, hint)
-                            if (hint is None and result and result.score >= locator.GLOBAL_SCORE
-                                    and .018 <= result.margin < locator.GLOBAL_MARGIN):
-                                within_region = matcher.global_search(sample, locator.SCALES, result.region)
-                                if (within_region and abs(within_region.x - result.x) < 24
-                                        and abs(within_region.y - result.y) < 24):
-                                    result = within_region
-                            return result, when, hint
-
-                        future = searches.submit(search, mini.copy(), tick, region)
+                        task = searches.submit(matcher.global_search, mini.copy(), locator.SCALES, region)
+                        future = task, tick, region
                     if fix is not None and state == "已定位":
                         position = (fix.region, float(fix.x), float(fix.y))
                         angle = heading.estimate_heading(mini)

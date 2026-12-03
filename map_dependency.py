@@ -6,6 +6,7 @@ import msvcrt
 from pathlib import Path, PurePosixPath
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
@@ -37,16 +38,49 @@ def cached_regions(executable):
 
 
 def download_archive(target, report):
-    report("正在连接 APBetterMap 官方下载源…")
-    request = Request(ARCHIVE_URL, headers={"User-Agent": "Shiny-helper"})
-    with urlopen(request, timeout=20) as response, target.open("wb") as output:
-        total = 0
-        while block := response.read(CHUNK_BYTES):
-            total += len(block)
-            if total > ARCHIVE_BYTES:
-                raise ValueError("地图依赖大小与官方版本不符。")
-            output.write(block)
-            report(f"正在下载地图 {total / 1e6:.1f} / {ARCHIVE_BYTES / 1e6:.1f} MB", total / ARCHIVE_BYTES)
+    # These offsets delimit the redundant _internal directory of the pinned ZIP.
+    gap_start, gap_end = 5895863, 63638745
+    needed = ARCHIVE_BYTES - (gap_end - gap_start)
+    with target.open("r+b" if target.exists() else "w+b") as output:
+        offset = output.seek(0, 2)
+        if offset > ARCHIVE_BYTES:
+            output.truncate(0)
+            offset = 0
+        for start, stop in ((0, gap_start), (gap_end, ARCHIVE_BYTES)):
+            if offset >= stop:
+                continue
+            if offset < start:
+                output.truncate(gap_start)
+                offset = start
+            headers = {"User-Agent": "Shiny-helper", "Range": f"bytes={offset}-{stop - 1}"}
+            report("正在连接地图下载源…")
+            try:
+                response = urlopen(Request(ARCHIVE_URL, headers=headers), timeout=30)
+            except HTTPError as error:
+                if error.code not in (400, 405, 416, 501):
+                    raise
+                error.close()
+                response = urlopen(Request(ARCHIVE_URL, headers={"User-Agent": "Shiny-helper"}), timeout=30)
+            with response:
+                full = response.status == 200
+                if full:
+                    offset, stop = 0, ARCHIVE_BYTES
+                    output.seek(0)
+                    output.truncate()
+                elif response.status != 206 or response.headers.get("Content-Range") != f"bytes {offset}-{stop - 1}/{ARCHIVE_BYTES}":
+                    raise ValueError("下载源返回的地图分段范围不符，请重试。")
+                output.seek(offset)
+                while offset < stop:
+                    block = response.read(min(CHUNK_BYTES, stop - offset))
+                    if not block:
+                        raise OSError("地图下载中断，点击重试可继续。")
+                    output.write(block)
+                    offset += len(block)
+                    done = offset if full or offset <= gap_start else offset - (gap_end - gap_start)
+                    total = ARCHIVE_BYTES if full else needed
+                    report(f"正在下载地图 {done / 1e6:.1f} / {total / 1e6:.1f} MB", done / total)
+                if full:
+                    break
 
 
 def unpack_maps(archive_path, target, report):
@@ -59,7 +93,8 @@ def unpack_maps(archive_path, target, report):
                 raise ValueError("地图依赖大小与官方版本不符。")
             digest.update(block)
             report("正在验证官方地图包…", total / ARCHIVE_BYTES)
-        if total != ARCHIVE_BYTES or digest.hexdigest() != ARCHIVE_SHA256:
+        if total != ARCHIVE_BYTES or digest.hexdigest() not in (ARCHIVE_SHA256,
+                "08e1ad504873e4992d0e94be1117712185bfcfe364deb8b59070d59261dfdadb"):
             raise ValueError("地图包校验失败。请重新下载 APBetterMap v1.7.0 完整版。")
         report("正在解压地图资源…")
         with ZipFile(archive) as package:
@@ -152,10 +187,17 @@ def install_official_maps(directory, app_dir, report):
         workspace = Path(workspace)
         archive = app_dir / ARCHIVE_NAME
         if not archive.is_file():
-            archive = workspace / ARCHIVE_NAME
+            archive = parent / (ARCHIVE_NAME + ".part")
             download_archive(archive, report)
         extracted = workspace / "maps-package"
-        unpack_maps(archive, extracted, report)
+        try:
+            unpack_maps(archive, extracted, report)
+        except ValueError:
+            if archive.parent == parent:
+                archive.unlink(missing_ok=True)
+            raise
         report("正在准备本地地图缓存…")
         extracted.rename(installed)
+        if archive.parent == parent:
+            archive.unlink(missing_ok=True)
     return prepare_caches(executable, report)

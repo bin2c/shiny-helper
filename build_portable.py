@@ -36,6 +36,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dependency-dir", type=Path, help="Optional directory containing windows_capture.")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    parser.add_argument("--routes-only", action="store_true", help="Build the standalone offline route viewer.")
+    parser.add_argument("--player-maps", type=Path, help="Directory of calibrated region PNGs for the offline viewer.")
     args = parser.parse_args()
     if sys.platform != "win32" or struct.calcsize("P") != 8 or sys.version_info[:2] != (3, 13):
         parser.error("Use Windows x64 and Python 3.13.")
@@ -51,18 +53,31 @@ def main():
             target = bundle / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        entry = ROOT / "mapdesk.py"
+        if args.routes_only:
+            entry = work / "offline_routes.py"
+            entry.write_text('from mapdesk import main\n\nmain(["--routes-only"])\n', encoding="utf-8")
         command = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
                    "--name", "Shiny helper", "--icon", str(ROOT / "assets" / "shiny-helper.ico"),
                    "--specpath", str(work), "--workpath", str(work / "build"), "--distpath", str(work / "out"),
+                   "--paths", str(ROOT),
                    "--hidden-import", "windows_capture",
+                   "--add-data", f"{ROOT / 'assets' / 'markers' / 'rare-reference.png'}:assets/markers",
+                   "--add-data", f"{ROOT / 'assets' / 'rare-alert.wav'}:.",
                    "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets",
                    "--add-data", f"{ROOT / 'assets' / 'scan-routes.json'}:assets",
                    "--add-data", f"{bundle / 'licenses'}:licenses",
                    "--add-data", f"{ROOT / 'THIRD_PARTY.md'}:licenses"]
         if args.dependency_dir:
             command += ["--paths", str(args.dependency_dir.resolve())]
-        subprocess.run([*command, str(ROOT / "mapdesk.py")], cwd=ROOT, check=True)
+        if args.player_maps:
+            for region in ("xysg", "fls"):
+                command += ["--add-data", f"{args.player_maps.resolve() / (region + '.png')}:assets/player-maps"]
+        subprocess.run([*command, str(entry)], cwd=ROOT, check=True)
         executable = work / "out" / "Shiny helper.exe"
+        if args.routes_only:
+            print(shutil.copy2(executable, output / "Shiny.helper-routes.exe"), flush=True)
+            return
         shutil.copy2(executable, output / "Shiny.helper.exe")
         shutil.copy2(executable, bundle)
         print(shutil.make_archive(str(output / ASSET), "zip", root_dir=bundle), flush=True)

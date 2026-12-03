@@ -80,6 +80,16 @@ def capture_day(stamp=None):
     return (stamp - timedelta(hours=4)).date().isoformat()
 
 
+def route_grid():
+    image = Image.new("RGBA", (MAP_OVERVIEW_SIZE,) * 2, FIELD)
+    draw = ImageDraw.Draw(image)
+    for offset in range(0, MAP_OVERVIEW_SIZE, 32):
+        color = PANEL if offset % 128 else EDGE
+        draw.line((0, offset, MAP_OVERVIEW_SIZE, offset), fill=color)
+        draw.line((offset, 0, offset, MAP_OVERVIEW_SIZE), fill=color)
+    return image
+
+
 class Desk:
     def __init__(self, root, executable, data_dir=DATA, connect=True):
         self.root = root
@@ -89,19 +99,40 @@ class Desk:
         self.live_file = self.directory / "live-position.json"
         self.sweep_file = self.directory / "sweep.json"
         self.alert_file = self.directory / "alert-count.json"
-        self.executable = executable
+        self.routes_only = executable is None
         self.connected = connect
         self.base = {}
         self.hd_base = {}
-        cache = executable.parent / "maps" / "cache"
-        for key in REGIONS:
-            path = cache / f"{key}_z7_d8.png"
-            if path.is_file():
-                with Image.open(path) as image:
-                    self.base[key] = image.convert("RGBA")
-                hd = cache / f"{key}_z7_d2.png"
-                if hd.is_file():
-                    self.hd_base[key] = hd
+        if self.routes_only:
+            for region in REGIONS:
+                path = HERE / 'assets' / 'player-maps' / f'{region}.png'
+                if path.is_file():
+                    with Image.open(path) as image:
+                        self.base[region] = image.convert('RGBA').resize((MAP_OVERVIEW_SIZE,) * 2, Image.Resampling.LANCZOS)
+                    self.hd_base[region] = path
+            if self.base:
+                self.base_maps = {f"{REGIONS[region]}底图": region for region in self.base}
+            else:
+                self.base = dict.fromkeys(REGIONS, route_grid())
+                self.base_maps = {f"{title}路线网格": region for region, title in REGIONS.items()}
+        else:
+            cache = executable.parent / "maps" / "cache"
+            self.base_maps = BASE_MAPS
+            for key in REGIONS:
+                path = cache / f"{key}_z7_d8.png"
+                if path.is_file():
+                    with Image.open(path) as image:
+                        self.base[key] = image.convert("RGBA")
+                    hd = cache / f"{key}_z7_d2.png"
+                    if hd.is_file():
+                        self.hd_base[key] = hd
+        if not self.routes_only:
+            for region in self.base:
+                path = HERE / "assets" / "player-maps" / f"{region}.png"
+                if path.is_file():
+                    with Image.open(path) as image:
+                        self.base[region] = image.convert("RGBA").resize((MAP_OVERVIEW_SIZE,) * 2, Image.Resampling.LANCZOS)
+                    self.hd_base[region] = path
         if not self.base:
             raise ValueError("找不到地图缓存。请检查地图依赖是否完整，再重新打开助手。")
         self.routes, self.overlays, self.drafts = {}, {}, {}
@@ -132,40 +163,48 @@ class Desk:
                         self.startup_map = startup_map
             else:
                 self.routes, self.overlays = coordinate_import(self.save_file, next(iter(self.base)))
-        else:
+        elif executable is not None:
             original = executable.parent / "data" / "user.json"
             if original.is_file():
                 drawings, _ = coordinate_import(original, next(iter(self.base)))
                 merge_by_id(self.routes, drawings)
             self.save_routes()
-        use_map_modules(executable)
-        from bsm.poi import POIIndex
-        from bsm.render import composite_sweep_bgr, player_marker
-        from bsm import sweep as sweep_module
-
-        # The bundled tracker's sampling and countdown both read this module setting.
-        sweep_module.SCAN_INTERVAL_SECONDS = SWEEP_INTERVAL_SECONDS
-
         self.alert_day = capture_day()
         self.alert_dirty = False
         self.alert_count = self.load_alert_count()
-        sweep_data = read_json(self.sweep_file) if self.sweep_file.is_file() else {}
-        sweep_data.setdefault("mount_radius", MOUNT_SWEEP_RADIUS)
-        self.sweep = sweep_module.SweepTracker(**sweep_data)
-        self.sweep_dirty = self.sweep.ensure_fresh_day()
+        self.sweep = None
+        self.sweep_dirty = False
         self.sweep_stats = {}
         self.coverage_cleared_at = {}
         self.sweep_points = {}
-        for region in self.base:
-            try:
-                self.sweep_points[region] = POIIndex.load(region).points
-            except (ValueError, OSError, KeyError):
-                self.sweep_points[region] = ()
-        self.composite_sweep = composite_sweep_bgr
+        if executable is not None:
+            use_map_modules(executable)
+            from bsm.poi import POIIndex
+            from bsm.render import composite_sweep_bgr, player_marker
+            from bsm import sweep as sweep_module
+
+            sweep_module.SCAN_INTERVAL_SECONDS = SWEEP_INTERVAL_SECONDS
+            sweep_data = read_json(self.sweep_file) if self.sweep_file.is_file() else {}
+            sweep_data.setdefault("mount_radius", MOUNT_SWEEP_RADIUS)
+            self.sweep = sweep_module.SweepTracker(**sweep_data)
+            self.sweep_dirty = self.sweep.ensure_fresh_day()
+            for region in self.base:
+                try:
+                    self.sweep_points[region] = POIIndex.load(region).points
+                except (ValueError, OSError, KeyError):
+                    self.sweep_points[region] = ()
+            self.composite_sweep = composite_sweep_bgr
+            self.player_marker = player_marker
+        self.native_map = self.routes_only and bool(self.hd_base)
+        if self.native_map:
+            from local_sweep import LocalSweep, color_coverage
+            self.sweep = LocalSweep(read_json(self.sweep_file) if self.sweep_file.is_file() else {}, MAP_SCALE)
+            self.sweep_dirty = self.sweep.ensure_fresh_day()
+            self.composite_sweep = color_coverage
         self.stop = Event()
-        self.options = {"monitor": False, "sweep": self.sweep.enabled}
+        self.options = {"monitor": False, "sweep": bool(self.sweep and self.sweep.enabled)}
         self.events = SimpleQueue()
-        self.latest = LiveFrame("等待游戏窗口")
+        self.latest = LiveFrame("离线路线" if self.routes_only else "等待游戏窗口")
         self.last_fix = None
         self.display_fix = None
         self.region = self.startup_region or next(iter(self.base))
@@ -193,9 +232,9 @@ class Desk:
         self.scale_drawn = None
         self.marker_step = None
         self.marker_photo = None
-        self.player_marker = player_marker
         self.autokeys = AutoKeys(lambda status: self.events.put(("autokeys", status)),
-                                 hotkey=(lambda key: self.events.put(("shortcut", key))) if connect else None)
+                                 hotkey=(lambda key: self.events.put(("shortcut", key)))
+                                 if connect and (not self.routes_only or self.native_map) else None)
         self.route_driver = RouteDriver(
             self.autokeys.game_status, lambda status: self.events.put(("route-status", status)),
             lambda reason: self.events.put(("route-finished", reason)))
@@ -206,6 +245,12 @@ class Desk:
             self.open_named_map(self.startup_map)
         elif self.has_builtin_routes(self.startup_map):
             self.select_source(self.startup_map)
+        elif self.startup_map is None and (self.routes_only or executable.parent == HERE / "local-map"):
+            first_preset = next((name for name, (region, _) in PRESETS.items() if region == self.region), None)
+            if first_preset:
+                self.select_source(first_preset)
+        if self.native_map:
+            self.follow.set(True)
         self.invalidate()
         self.publish_position()
         if connect:
@@ -227,11 +272,11 @@ class Desk:
         self.map_sources_height = 0
         self.rename_editor = None
         self.rename_button = None
-        self.position_text = tk.StringVar(value="等待定位")
-        self.notice = tk.StringVar(value="等待游戏窗口")
-        self.follow = tk.BooleanVar(value=self.startup_region is None)
-        self.show_coverage = tk.BooleanVar(value=self.sweep.visible)
-        self.record = tk.BooleanVar(value=self.sweep.enabled)
+        self.position_text = tk.StringVar(value=self.latest.state if self.routes_only else "等待定位")
+        self.notice = tk.StringVar(value="路线编辑与导出可离线使用" if self.routes_only else "等待游戏窗口")
+        self.follow = tk.BooleanVar(value=not self.routes_only and self.startup_region is None)
+        self.show_coverage = tk.BooleanVar(value=bool(self.sweep and self.sweep.visible))
+        self.record = tk.BooleanVar(value=self.options["sweep"])
         self.monitor = tk.BooleanVar(value=False)
         self.alert_count_text = tk.StringVar()
         self.show_capture_count()
@@ -248,7 +293,8 @@ class Desk:
         self.drawing = tk.BooleanVar(value=False)
         self.sidebar_visible = True
         self.map_fullscreen = False
-        self.mount_radius_input = tk.StringVar(value=f"{self.sweep.mount_radius:g}")
+        radius = self.sweep.mount_radius if self.sweep else MOUNT_SWEEP_RADIUS
+        self.mount_radius_input = tk.StringVar(value=f"{radius:g}")
         self.color = PALETTE[0]
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -298,9 +344,10 @@ class Desk:
                                  font=("Microsoft YaHei UI", 9))
         self.alert_count_text.trace_add("write", lambda *_: side.itemconfigure(count, text=self.alert_count_text.get()))
 
+        alert_items = set(side.find_all())
         side.create_line(16, 98, 232, 98, fill=EDGE)
         side.mount(Pill(side, "开始跟跑 F8", self.sync_follow_run, self.follow_run, width=216), 16, 113)
-        side.mount(Pill(side, "跟随角色 F9", self.toggle_follow, self.follow, width=216), 16, 151)
+        follow_item = side.mount(Pill(side, "跟随角色 F9", self.toggle_follow, self.follow, width=216), 16, 151)
         switch = side.mount(Pill(side, "自动切人", self.sync_follow_run, self.auto_switch, width=100), 16, 189)
         shift = side.mount(Pill(side, "自动 shift", self.sync_follow_run, self.auto_shift, width=108), 124, 189)
         self.follow_status_item = side.create_text(16, 235, anchor="w", fill=MUTED,
@@ -342,6 +389,7 @@ class Desk:
         self.mount_radius_input.trace_add("write", self.clear_mount_radius_feedback)
         side.mount(Pill(side, "显示覆盖", self.toggle_coverage, self.show_coverage, width=104), 16, 434)
         side.mount(Pill(side, "清除覆盖", self.clear_coverage, foreground=ERROR, width=104), 128, 434)
+        above_editor = set(side.find_all())
 
         self.section(side, "路线编辑", 502, divider=True)
         side.mount(Pill(side, "画线", self.draw_mode, self.drawing, width=104), 16, 521)
@@ -357,6 +405,18 @@ class Desk:
             if item not in above_source_rows:
                 side.addtag_withtag("below-map-sources", item)
         side.move("below-map-sources", 0, -38)
+        if self.native_map:
+            for item in top_items - alert_items:
+                if item != follow_item:
+                    side.itemconfigure(item, state="hidden")
+        elif self.routes_only:
+            for item in (top_items - alert_items) | (above_editor - above_source_rows):
+                side.itemconfigure(item, state="hidden")
+            for item in above_source_rows - top_items:
+                side.move(item, 0, -105)
+            for item in set(side.find_all()) - above_editor:
+                side.move(item, 0, -253)
+            side.content_height -= 253
         self.update_source_choices()
 
         self.canvas = tk.Canvas(body, bg=SHELL, highlightthickness=0)
@@ -392,7 +452,7 @@ class Desk:
         root.bind("<Control-z>", self.undo)
         root.bind("<Control-s>", lambda event: self.save_edit())
         root.bind("<Escape>", self.exit_map_fullscreen)
-        if not self.connected:
+        if not self.connected or self.routes_only:
             root.bind("<F10>", lambda _event: self.toggle_map_fullscreen())
 
     @staticmethod
@@ -523,7 +583,8 @@ class Desk:
             self.layout_sidebar()
 
     def layout_sidebar(self):
-        self.sidebar.content_height = SIDEBAR_HEIGHT + self.follow_run_height + self.map_sources_height
+        base_height = SIDEBAR_HEIGHT - 253 if self.routes_only and not self.native_map else SIDEBAR_HEIGHT
+        self.sidebar.content_height = base_height + self.follow_run_height + self.map_sources_height
         self.sidebar.paint()
         self.update_sidebar_scrollbar()
 
@@ -684,7 +745,7 @@ class Desk:
         for widget in self.source_rows.winfo_children():
             widget.destroy()
         self.source_buttons = {}
-        groups = (tuple(name for name, region in BASE_MAPS.items() if region in self.base),
+        groups = (tuple(name for name, region in self.base_maps.items() if region in self.base),
                   (SAVED_LINES, *(name for name, (region, path) in PRESETS.items()
                                   if region in self.base and (self.has_builtin_routes(name) or path.is_file() or
                                       (APP_DIR / "presets" / f"{region}.json").is_file()))),
@@ -716,9 +777,12 @@ class Desk:
             self.layout_source_choices()
 
     def show_selected_source(self):
-        base = f"{REGIONS[self.region]}原图"
+        base = next(name for name, region in self.base_maps.items() if region == self.region)
         selected = base if self.source_mode in (BASE_ONLY, DRAFT_MAP) else self.source_mode
-        title = "原图 · 草稿" if self.source_mode == DRAFT_MAP else selected.removeprefix(NAMED_MAP_PREFIX)
+        if self.source_mode == DRAFT_MAP:
+            title = "路线网格 · 草稿" if self.routes_only else "原图 · 草稿"
+        else:
+            title = selected.removeprefix(NAMED_MAP_PREFIX)
         self.source_choice.label = title
         self.source_choice.paint()
         for name, button in self.source_buttons.items():
@@ -886,8 +950,8 @@ class Desk:
             self.import_coordinates()
         elif name in self.named_maps:
             self.open_named_map(name)
-        elif name in BASE_MAPS:
-            self.show_route_region(BASE_MAPS[name], BASE_ONLY)
+        elif name in self.base_maps:
+            self.show_route_region(self.base_maps[name], BASE_ONLY)
         elif name in PRESETS:
             region, path = PRESETS[name]
             self.show_route_region(region, name)
@@ -1324,8 +1388,13 @@ class Desk:
 
     def sweep_image(self, image, bounds, *, pixels=None):
         region = self.region
-        if self.source_mode == DRAFT_MAP or not self.sweep.visible or not (self.sweep.enabled or self.sweep.strokes.get(region)):
+        if (self.sweep is None or self.source_mode == DRAFT_MAP or not self.sweep.visible
+                or not (self.sweep.enabled or self.sweep.strokes.get(region))):
             return image
+        if self.native_map:
+            rgb = np.asarray(image.convert("RGB"))[:, :, ::-1]
+            result = Image.fromarray(self.composite_sweep(rgb, self.sweep.mask(region), *bounds)[:, :, ::-1]); result.putalpha(image.getchannel("A"))
+            return result
         cached = self.sweep_stats.get(region)
         if cached is None or cached[0] != self.sweep.version:
             stats = self.sweep.stats(region, self.sweep_points[region])
@@ -1446,7 +1515,7 @@ class Desk:
         source = self.region, overlays, routes
         full_width = MAP_SIZE * self.scale
         raster_size = self.map_raster_size(source, full_width)
-        sweep_version = self.sweep.version if self.sweep.visible and self.source_mode != DRAFT_MAP else None
+        sweep_version = self.sweep.version if self.sweep and self.sweep.visible and self.source_mode != DRAFT_MAP else None
         key = source, raster_size, width, height, self.scale, sweep_version
         if key == self.viewport_key:
             dx, dy = (self.viewport_center - center) * self.scale
@@ -1485,10 +1554,22 @@ class Desk:
         x, y = np.array(position[1:]) * self.scale + self.origin
         angle = display.heading
         step = None if angle is None else round(angle / 5) % 72
-        if self.marker_photo is None or step != self.marker_step:
-            marker = self.player_marker(step).resize((44, 44), Image.Resampling.LANCZOS)
+        stale = self.latest.state == WEAK_TRACKING and self.follow.get()
+        marker_key = step, stale
+        if self.marker_photo is None or marker_key != self.marker_step:
+            if self.routes_only:
+                marker = Image.new("RGBA", (88, 88))
+                fill = "#978A65" if stale or step is None else "#FFCD58"
+                draw = ImageDraw.Draw(marker)
+                draw.polygon(((44, 11), (69, 65), (44, 54), (19, 65)), fill=fill,
+                             outline="#202522", width=5)
+                if step is not None:
+                    marker = marker.rotate(-step * 5, resample=Image.Resampling.BICUBIC)
+                marker = marker.resize((44, 44), Image.Resampling.LANCZOS)
+            else:
+                marker = self.player_marker(step).resize((44, 44), Image.Resampling.LANCZOS)
             self.marker_photo = ImageTk.PhotoImage(marker, master=self.canvas)
-            self.marker_step = step
+            self.marker_step = marker_key
             self.canvas.itemconfigure(self.marker_item, image=self.marker_photo)
         self.canvas.coords(self.marker_item, x, y)
         self.canvas.itemconfigure(self.marker_item, state="normal")
@@ -1556,7 +1637,12 @@ class Desk:
         self.notice.set("正在记录路线和奇波覆盖" if self.sweep.enabled else "路线记录已暂停")
 
     def toggle_coverage(self):
-        self.sweep.set_visible(self.show_coverage.get())
+        visible = self.show_coverage.get()
+        self.sweep.set_visible(visible)
+        if visible != self.record.get():
+            self.record.set(visible)
+            self.toggle_sweep()
+            return
         self.sweep_dirty = True
         self.invalidate()
 
@@ -1652,7 +1738,7 @@ class Desk:
                     self.on_alert(value)
                     alert_seen = True
                 elif kind == "shortcut":
-                    if value == "F8":
+                    if value == "F8" and not self.native_map:
                         run_toggle = not run_toggle
                     elif value == "F9":
                         follow_toggle = not follow_toggle
@@ -1717,7 +1803,7 @@ class Desk:
                 self.publish_position()
             except OSError:
                 pass
-            if self.sweep.ensure_fresh_day():
+            if self.sweep and self.sweep.ensure_fresh_day():
                 self.sweep_dirty = True
                 self.invalidate()
         if self.sweep_dirty and now - self.last_save >= 4:
@@ -1740,18 +1826,19 @@ class Desk:
         self.root.destroy()
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", type=Path)
     parser.add_argument("--offline", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("--routes-only", action="store_true")
+    args = parser.parse_args(argv)
     ct.windll.shcore.SetProcessDpiAwareness(2)
     set_process_identity()
     root = tk.Tk()
     root.withdraw()
     try:
-        source = resolve_map_source(root, args.map, DATA, APP_DIR, ICON)
-        if source is None:
+        source = None if args.routes_only else resolve_map_source(root, args.map, DATA, APP_DIR, ICON)
+        if source is None and not args.routes_only:
             root.destroy()
             return
         Desk(root, source, connect=not args.offline)

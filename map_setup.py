@@ -19,15 +19,16 @@ def resolve_map_source(root, selected, directory, app_dir, icon):
         except (OSError, ValueError):
             value = {}
         path = value.get("map") if isinstance(value, dict) else None
-        candidates = [app_dir / MAP_EXECUTABLE, app_dir / "APbetterMap" / MAP_EXECUTABLE]
-        if isinstance(path, str) and path:
+        bundled = Path(__file__).resolve().parent / "local-map" / MAP_EXECUTABLE
+        candidates = [bundled, app_dir / MAP_EXECUTABLE, app_dir / "APbetterMap" / MAP_EXECUTABLE]
+        if not bundled.is_file() and isinstance(path, str) and path:
             candidates.insert(0, Path(path))
         selected = next((candidate for candidate in candidates if candidate.is_file()), None)
     if selected is not None:
         selected = selected.resolve()
     if selected is None or not cached_regions(selected):
         selected = prepare_map_window(root, selected, directory, app_dir, icon)
-    if selected is not None:
+    if selected is not None and selected.parent != Path(__file__).resolve().parent / "local-map":
         directory.mkdir(parents=True, exist_ok=True)
         atomic_json(settings, {"map": str(selected)})
     return selected
