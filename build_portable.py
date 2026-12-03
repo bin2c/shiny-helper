@@ -35,18 +35,20 @@ def dependency_licenses(dependency_dir=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dependency-dir", type=Path, help="Optional directory containing windows_capture.")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     if sys.platform != "win32" or struct.calcsize("P") != 8 or sys.version_info[:2] != (3, 13):
         parser.error("Use Windows x64 and Python 3.13.")
-    output = ROOT / "dist"
-    output.mkdir(exist_ok=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="shiny-public-", dir=output) as workspace:
         work = Path(workspace)
         command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
                    "--name", "Shiny helper", "--icon", str(ROOT / "assets" / "shiny-helper.ico"),
                    "--specpath", str(work), "--workpath", str(work / "build"), "--distpath", str(work / "out"),
                    "--hidden-import", "windows_capture",
-                   "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets"]
+                   "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets",
+                   "--add-data", f"{ROOT / 'assets' / 'scan-routes.json'}:assets"]
         if args.dependency_dir:
             command += ["--paths", str(args.dependency_dir.resolve())]
         subprocess.run([*command, str(ROOT / "mapdesk.py")], cwd=ROOT, check=True)

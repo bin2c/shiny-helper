@@ -39,6 +39,7 @@ KIBO_POINT = "#8EBBC3"
 TITLE = "Shiny helper"
 LAUNCHER = APP_DIR / "Shiny helper.exe"
 ICON = HERE / "assets" / "shiny-helper.ico"
+PRESET_DATA = HERE / "assets" / "scan-routes.json"
 BASE_ONLY = "Wiki 原图"
 BASE_MAPS = {f"{title}原图": region for region, title in REGIONS.items()}
 DRAFT_MAP = "Wiki 原图 · 画线草稿"
@@ -108,6 +109,7 @@ class Desk:
         self.overlay_images = {}
         self.repaired_overlays = {}
         self.preset_layers = {}
+        self.preset_routes, _ = coordinate_import(PRESET_DATA, next(iter(self.base)))
         self.named_maps = {}
         self.named_view = None
         self.named_import_pending = False
@@ -124,7 +126,8 @@ class Desk:
                 if saved.get("startup_region") in self.base:
                     self.startup_region = saved["startup_region"]
                     startup_map = saved.get("startup_map")
-                    if isinstance(startup_map, str) and (startup_map == BASE_ONLY or startup_map in self.named_maps):
+                    if isinstance(startup_map, str) and (startup_map == BASE_ONLY or
+                            startup_map in self.named_maps or self.has_builtin_routes(startup_map)):
                         self.startup_map = startup_map
             else:
                 self.routes, self.overlays = coordinate_import(self.save_file, next(iter(self.base)))
@@ -200,6 +203,8 @@ class Desk:
         self.setup()
         if self.startup_map in self.named_maps:
             self.open_named_map(self.startup_map)
+        elif self.has_builtin_routes(self.startup_map):
+            self.select_source(self.startup_map)
         self.invalidate()
         self.publish_position()
         if connect:
@@ -680,7 +685,7 @@ class Desk:
         self.source_buttons = {}
         groups = (tuple(name for name, region in BASE_MAPS.items() if region in self.base),
                   (SAVED_LINES, *(name for name, (region, path) in PRESETS.items()
-                                  if region in self.base and (path.is_file() or
+                                  if region in self.base and (self.has_builtin_routes(name) or path.is_file() or
                                       (APP_DIR / "presets" / f"{region}.json").is_file()))),
                   tuple(self.named_maps), (IMPORT_IMAGE, IMPORT_COORDS))
         for group in filter(None, groups):
@@ -821,16 +826,29 @@ class Desk:
         self.update_source_choices()
         self.notice.set(f"已从地图列表删除「{title}」")
 
+    def has_builtin_routes(self, name):
+        if name not in PRESETS:
+            return False
+        region = PRESETS[name][0]
+        return region in self.base and bool(self.preset_routes.get(region))
+
+    def preset_ready(self):
+        name = self.source_mode
+        return name not in PRESETS or self.has_builtin_routes(name) or name in self.preset_layers
+
     def save_edit(self):
         if self.source_mode == DRAFT_MAP:
             self.save_current_map(set_default=True)
             return
-        if self.source_mode in PRESETS and self.source_mode not in self.preset_layers:
+        if not self.preset_ready():
             self.notice.set("路线图正在对齐，完成后再保存")
             return
         previous = self.startup_region, self.startup_map
         self.startup_region = self.region
-        self.startup_map = self.source_mode if self.named_view is not None or self.source_mode == BASE_ONLY else None
+        if self.named_view is not None or self.source_mode == BASE_ONLY or self.has_builtin_routes(self.source_mode):
+            self.startup_map = self.source_mode
+        else:
+            self.startup_map = None
         try:
             if self.named_view is not None:
                 routes, overlays = self.visible_routes(), self.visible_overlays()
@@ -872,6 +890,9 @@ class Desk:
         elif name in PRESETS:
             region, path = PRESETS[name]
             self.show_route_region(region, name)
+            if self.has_builtin_routes(name):
+                self.notice.set(f"已打开内置路线 · {name}")
+                return
             if name not in self.preset_layers:
                 bundled = APP_DIR / "presets" / f"{region}.json"
                 if bundled.is_file():
@@ -1211,7 +1232,7 @@ class Desk:
             self.notice.set("已导出完整路线数据")
 
     def save_current_map(self, *, set_default=False):
-        if self.source_mode in PRESETS and self.source_mode not in self.preset_layers:
+        if not self.preset_ready():
             self.notice.set("路线图正在对齐，完成后再保存")
             return
         stem = (self.source_mode.removeprefix(NAMED_MAP_PREFIX) if self.named_view is not None
@@ -1220,7 +1241,7 @@ class Desk:
         self.save_map_snapshot(result, set_default=set_default, finish_draft=self.source_mode == DRAFT_MAP)
 
     def export_map(self, include_sweep=True):
-        if self.source_mode in PRESETS and self.source_mode not in self.preset_layers:
+        if not self.preset_ready():
             self.notice.set("路线图正在对齐，完成后再保存")
             return
         name = filedialog.asksaveasfilename(parent=self.root, title="保存路线图", defaultextension=".png",
@@ -1252,6 +1273,8 @@ class Desk:
             return self.named_view[1]
         if self.source_mode == SAVED_LINES:
             return self.routes.get(self.region, ())
+        if self.has_builtin_routes(self.source_mode):
+            return self.preset_routes[self.region]
         return ()
 
     def visible_overlays(self):
