@@ -44,6 +44,11 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def local_map_image(directory, region):
+    compressed = directory / f"{region}.webp"
+    return compressed if compressed.is_file() else directory / f"{region}.png"
+
+
 def make_route(points, color, route_id=None):
     if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         raise ValueError("路线颜色必须是 #RRGGBB。")

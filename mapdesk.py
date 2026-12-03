@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageTk
 from map_setup import resolve_map_source
 from mapdesk_live import LiveFrame, WEAK_TRACKING, use_map_modules, visible_client, worker
 from mapdesk_routes import (HD_SIZE, MAP_SIZE, PALETTE, REDRAW_REVISION, REGIONS, atomic_json, coordinate_import,
-                            import_image, make_route, merge_by_id, overlay_image, read_json,
+                            import_image, local_map_image, make_route, merge_by_id, overlay_image, read_json,
                             overlay_tracks, read_route_png, repair_route_layer, RouteGapError,
                             route_collections, save_route_png)
 from route_driver import START_RADIUS, RouteDriver
@@ -111,7 +111,7 @@ class Desk:
         self.hd_base = {}
         if self.routes_only:
             for region in REGIONS:
-                path = HERE / 'assets' / 'player-maps' / f'{region}.png'
+                path = local_map_image(HERE / 'assets' / 'player-maps', region)
                 if path.is_file():
                     with Image.open(path) as image:
                         self.base[region] = image.convert('RGBA').resize((MAP_OVERVIEW_SIZE,) * 2, Image.Resampling.LANCZOS)
@@ -134,7 +134,7 @@ class Desk:
                         self.hd_base[key] = hd
         if not self.routes_only:
             for region in self.base:
-                path = HERE / "assets" / "player-maps" / f"{region}.png"
+                path = local_map_image(HERE / "assets" / "player-maps", region)
                 if path.is_file():
                     with Image.open(path) as image:
                         self.base[region] = image.convert("RGBA").resize((MAP_OVERVIEW_SIZE,) * 2, Image.Resampling.LANCZOS)

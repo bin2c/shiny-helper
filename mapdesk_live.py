@@ -17,7 +17,7 @@ from screen_locator import TerrainTracker, minimap_heading
 from PIL import ImageGrab
 
 from auto_keys import USER32, find_game_window
-from mapdesk_routes import REGIONS, read_json
+from mapdesk_routes import REGIONS, local_map_image, read_json
 from run import HERE, MapModules, MarkerDetector
 from watch import AlertGate
 
@@ -223,7 +223,9 @@ def worker(executable, options, publish, stop, log_path):
         if executable is None:
             native_maps = {}
             for region in REGIONS:
-                path = HERE / "assets" / "player-maps" / f"{region}.png"
+                path = local_map_image(HERE / "assets" / "tracking-maps", region)
+                if not path.is_file():
+                    path = local_map_image(HERE / "assets" / "player-maps", region)
                 if path.is_file():
                     with Image.open(path) as image:
                         native_maps[region] = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)

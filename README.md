@@ -30,7 +30,7 @@
 | [历史版本][releases] | 按版本下载 |
 | [下载校验值 SHA-256][checksum] | 核对 EXE 和 ZIP 的完整性 |
 
-EXE 内置新芽山谷和弗利斯的底图、路线、定位代码与运行环境，首次双击即可离线打开。设置、路线与覆盖数据保存在 EXE 旁的 `mapdesk_data` 目录。
+EXE 内置新芽山谷和弗利斯的高清底图、路线、定位代码与运行环境，首次双击即可离线打开。两张底图经过 2× 超分和坐标对齐。设置、路线与覆盖数据保存在 EXE 旁的 `mapdesk_data` 目录。
 
 <a name="quickstart"></a>
 
@@ -183,10 +183,10 @@ EXE 内置新芽山谷和弗利斯的底图、路线、定位代码与运行环�
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe build_portable.py --routes-only --player-maps path\to\calibrated-maps
+.venv\Scripts\python.exe build_portable.py --routes-only --player-maps path\to\display-maps --tracking-maps path\to\tracking-maps
 ```
 
-底图目录需包含对齐到各自地图坐标系的 `xysg.png` 和 `fls.png`。构建结果在首次启动时直接使用打包的底图。依赖与素材说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+地图目录需包含对齐到同一坐标系的 `xysg` 和 `fls` 图像，支持 PNG 和 WebP。省略 `--tracking-maps` 时，程序会使用显示底图匹配地形。依赖与素材说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 ### 使用 Gitee 发布更新
 

@@ -9,6 +9,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from mapdesk_routes import local_map_image
+
 
 ROOT = Path(__file__).resolve().parent
 ASSET = "shiny-helper-windows-x64"
@@ -37,7 +39,8 @@ def main():
     parser.add_argument("--dependency-dir", type=Path, help="Optional directory containing windows_capture.")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--routes-only", action="store_true", help="Build the standalone offline route viewer.")
-    parser.add_argument("--player-maps", type=Path, help="Directory of calibrated region PNGs for the offline viewer.")
+    parser.add_argument("--player-maps", type=Path, help="Directory of calibrated PNG or WebP maps for display.")
+    parser.add_argument("--tracking-maps", type=Path, help="Optional directory of maps for terrain matching.")
     parser.add_argument("--gitee-repo", help="Default Gitee repository URL for portable updates.")
     parser.add_argument("--release-bundle", action="store_true", help="Use the public EXE and ZIP filenames.")
     args = parser.parse_args()
@@ -74,7 +77,10 @@ def main():
             command += ["--paths", str(args.dependency_dir.resolve())]
         if args.player_maps:
             for region in ("xysg", "fls"):
-                command += ["--add-data", f"{args.player_maps.resolve() / (region + '.png')}:assets/player-maps"]
+                command += ["--add-data", f"{local_map_image(args.player_maps.resolve(), region)}:assets/player-maps"]
+        if args.tracking_maps:
+            for region in ("xysg", "fls"):
+                command += ["--add-data", f"{local_map_image(args.tracking_maps.resolve(), region)}:assets/tracking-maps"]
         if args.gitee_repo:
             from update_manager import gitee_repository
             try:
