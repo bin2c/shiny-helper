@@ -1,4 +1,4 @@
-"""Background release checks and deferred replacement of the portable EXE."""
+"""Check releases and install approved updates to the portable EXE."""
 
 import argparse
 import base64
@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from mapdesk_routes import atomic_json, read_json
 
 
-VERSION = '0.1.6'
+VERSION = '0.1.7'
 EXE_NAME = 'Shiny.helper.exe'
 GITHUB_RELEASE = 'https://api.github.com/repos/bin2c/shiny-helper/releases/latest'
 MAX_EXE_SIZE = 512 * 1024 * 1024
@@ -156,11 +156,19 @@ try {
         }
         try {
             [IO.File]::Replace($staged, $target, $backup)
-            Set-Content -LiteralPath $env:SHINY_RESULT -Value '更新已完成' -Encoding utf8
-            exit 0
+            break
         } catch [IO.IOException] {
             if ($i -eq 29) { throw }
             Start-Sleep -Milliseconds 350
+        }
+    }
+    Set-Content -LiteralPath $env:SHINY_RESULT -Value '更新已完成' -Encoding utf8
+    if ($env:SHINY_RESTART -eq '1') {
+        try {
+            $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+            Start-Process -FilePath $target -WorkingDirectory ([IO.Path]::GetDirectoryName($target))
+        } catch {
+            Set-Content -LiteralPath $env:SHINY_RESULT -Value ('更新已完成，请手动打开助手 · ' + $_.Exception.Message) -Encoding utf8
         }
     }
 } catch {
@@ -172,15 +180,16 @@ try {
 
 
 class PortableUpdater:
-    def __init__(self, directory, executable, publish, default_repository=''):
+    def __init__(self, directory, executable, emit, default_repository=''):
         self.executable = executable
-        self.publish = publish
+        self.emit = emit
         self.directory = directory / 'updates'
         self.settings = directory / 'update-source.json'
         self.repository = default_repository
         self.automatic = True
         self.ready = None
         self.thread = None
+        self.download_thread = None
         self.stopped = Event()
         self.lock = Lock()
         self.result = self.directory / 'result.txt'
@@ -191,14 +200,15 @@ class PortableUpdater:
         except (AttributeError, OSError, TypeError, ValueError):
             pass
 
+    @property
+    def installing(self):
+        return self.ready is not None or (self.download_thread is not None and self.download_thread.is_alive())
+
     def configure(self, repository, automatic):
-        if self.thread is not None and self.thread.is_alive():
+        if self.installing or (self.thread is not None and self.thread.is_alive()):
             raise ValueError('更新检查进行中，请稍后重试')
         repository = gitee_repository(repository)
         atomic_json(self.settings, {'gitee': repository, 'automatic': automatic})
-        if (self.repository != repository or not automatic) and self.ready is not None:
-            self.ready[1].unlink(missing_ok=True)
-            self.ready = None
         self.repository, self.automatic = repository, automatic
 
     def previous_result(self):
@@ -214,25 +224,37 @@ class PortableUpdater:
             return
         if self.ready is not None:
             if manual:
-                self.publish(f'{self.ready[0].version} 已下载，退出时更新')
+                self.emit('update-status', f'{self.ready[0].version} 已下载，正在安装')
             return
-        if self.thread is not None and self.thread.is_alive():
+        if self.installing or (self.thread is not None and self.thread.is_alive()):
             if manual:
-                self.publish('更新任务正在后台运行')
+                self.emit('update-status', '更新任务正在后台运行')
             return
         if manual:
-            self.publish(f'正在检查更新 · {"Gitee" if self.repository else "GitHub"}')
-        self.thread = Thread(target=self._check, args=(manual,), daemon=True, name='release-check')
+            self.emit('update-status', f'正在检查更新 · {"Gitee" if self.repository else "GitHub"}')
+        self.thread = Thread(target=self._check, args=(self.repository, manual), daemon=True, name='release-check')
         self.thread.start()
 
-    def _check(self, manual):
+    def _check(self, repository, manual):
         try:
-            update = release_info(self.repository)
-            if update is None:
-                if manual:
-                    self.publish(f'当前已是最新版 v{VERSION}')
-                return
-            self.publish(f'正在下载 {update.version}，退出时更新')
+            update = release_info(repository)
+            if update:
+                self.emit('update-available', (repository, update, manual))
+            elif manual:
+                self.emit('update-status', f'当前已是最新版 v{VERSION}')
+        except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            if manual:
+                self.emit('update-status', f'检查更新未完成 · {error}')
+
+    def install(self, update):
+        if self.stopped.is_set() or self.installing:
+            return
+        self.emit('update-status', f'正在下载 {update.version}，完成后会重启助手')
+        self.download_thread = Thread(target=self._download, args=(update,), daemon=True, name='release-download')
+        self.download_thread.start()
+
+    def _download(self, update):
+        try:
             self.directory.mkdir(parents=True, exist_ok=True)
             original = hash_file(self.executable)
             staged = download(update, self.directory, self.stopped)
@@ -243,12 +265,11 @@ class PortableUpdater:
                     staged.unlink(missing_ok=True)
                 else:
                     self.ready = update, staged, original
-                    self.publish(f'{update.version} 已下载，退出时更新')
+                    self.emit('update-ready', update.version)
         except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            if manual:
-                self.publish(f'检查更新未完成 · {error}')
+            self.emit('update-status', f'下载更新未完成 · {error}')
 
-    def on_exit(self):
+    def on_exit(self, restart=False):
         with self.lock:
             self.stopped.set()
             if self.ready is None:
@@ -257,7 +278,8 @@ class PortableUpdater:
             self.ready = None
         process_env = dict(os.environ, SHINY_STAGE=str(staged), SHINY_TARGET=str(self.executable),
                            SHINY_BACKUP=str(self.directory / 'previous.exe'), SHINY_RESULT=str(self.result),
-                           SHINY_PROCESS=str(os.getpid()), SHINY_NEW_HASH=update.digest, SHINY_CURRENT_HASH=original)
+                           SHINY_PROCESS=str(os.getpid()), SHINY_NEW_HASH=update.digest,
+                           SHINY_CURRENT_HASH=original, SHINY_RESTART='1' if restart else '0')
         encoded = base64.b64encode(REPLACE_PROGRAM.encode('utf-16-le')).decode('ascii')
         powershell = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         try:

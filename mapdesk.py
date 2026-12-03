@@ -245,13 +245,15 @@ class Desk:
         self.needs_redraw = False
         self.redraw_job = None
         self.updater = None
+        self.update_offer = None
+        self.declined_update = None
         if connect and getattr(sys, "frozen", False):
             try:
                 repository = gitee_repository(read_json(HERE / "assets" / "update-source.json").get("gitee", ""))
             except (OSError, ValueError):
                 repository = ""
             self.updater = PortableUpdater(self.directory, LAUNCHER,
-                                           lambda text: self.events.put(("update-status", text)), repository)
+                                           lambda kind, value: self.events.put((kind, value)), repository)
         self.setup()
         if self.startup_map in self.named_maps:
             self.open_named_map(self.startup_map)
@@ -342,11 +344,12 @@ class Desk:
         top.mount_right(Pill(top, "单屏置顶", self.dock, self.docked))
         self.sidebar_toggle = Pill(top, "收起侧栏", self.toggle_sidebar, width=86)
         top.mount_right(self.sidebar_toggle)
-        if self.updater:
-            top.mount_right(Pill(top, "更新", self.update_menu, width=60))
         body = self.body = tk.Frame(root, bg=SHELL)
         status = self.status_bar = GlassStrip(root, 46, backdrop, 6)
         status.pack(side="bottom", fill="x", padx=12, pady=(0, 10))
+        if self.updater:
+            status.mount_right(Pill(status, "检查更新", lambda: self.updater.check(manual=True), width=91))
+            status.mount_right(Pill(status, "更新设置", self.update_menu, width=83))
         body.pack(fill="both", expand=True)
         rail = self.sidebar_rail = tk.Frame(body, bg=SHELL)
         rail.pack(side="left", fill="y", padx=(12, 10), pady=10)
@@ -461,6 +464,12 @@ class Desk:
                                       font=("Microsoft YaHei UI", 10, "bold"))
         notice = status.create_text(31, 33, text=self.notice.get(), anchor="w", fill=MUTED,
                                     font=("Microsoft YaHei UI", 9))
+        if self.updater:
+            def fit_status(event):
+                for item in (notice, position):
+                    status.itemconfigure(item, width=max(1, event.width - 238))
+
+            status.bind("<Configure>", fit_status, add=True)
         def update_position(*_):
             status.itemconfigure(position, text=self.position_text.get())
             status.itemconfigure(dot, fill=ACCENT if self.latest.position else ATTENTION)
@@ -568,9 +577,8 @@ class Desk:
         self.update_job = self.root.after(CHECK_INTERVAL_MS, self.check_updates)
 
     def update_menu(self):
-        enabled = "关闭自动更新" if self.updater.automatic else "开启自动更新"
-        self.menu(((f"检查更新 · v{VERSION}", lambda: self.updater.check(manual=True)),
-                   ("设置 Gitee 镜像", self.set_update_repository),
+        enabled = "关闭后台检查" if self.updater.automatic else "开启后台检查"
+        self.menu((("设置 Gitee 镜像", self.set_update_repository),
                    (enabled, lambda: self.configure_updates(self.updater.repository, not self.updater.automatic))))
 
     def set_update_repository(self):
@@ -585,9 +593,28 @@ class Desk:
         except (OSError, ValueError) as error:
             self.notice.set(str(error))
             return
+        self.update_offer = None
         provider = "Gitee" if self.updater.repository else "GitHub"
-        self.notice.set(f"{provider} · 自动更新{'已开启' if automatic else '已关闭'}")
+        self.notice.set(f"{provider} · 后台检查{'已开启' if automatic else '已关闭'}")
         self.updater.check()
+
+    def confirm_update(self):
+        if self.update_offer is None or self.map_only or self.root.state() not in ("normal", "zoomed"):
+            return
+        repository, update, manual = self.update_offer
+        self.update_offer = None
+        offer_key = (repository, update.version)
+        if repository != self.updater.repository or self.updater.installing:
+            return
+        if not manual and offer_key == self.declined_update:
+            return
+        if messagebox.askyesno("检查更新", f"发现新版 {update.version}（当前 v{VERSION}）。\n\n"
+                               "现在下载并更新吗？更新完成后会自动重启助手。",
+                               default=messagebox.NO, parent=self.root):
+            self.updater.install(update)
+        else:
+            self.declined_update = offer_key
+            self.notice.set(f"已暂缓更新到 {update.version}")
 
     def dock(self):
         self.root.attributes("-topmost", self.docked.get())
@@ -1861,6 +1888,11 @@ class Desk:
                         floating_toggle = not floating_toggle
                 elif kind == "update-status":
                     self.notice.set(value)
+                elif kind == "update-available":
+                    self.update_offer = value
+                elif kind == "update-ready":
+                    self.close(restart_for_update=True)
+                    return
                 elif kind == "autokeys":
                     self.auto_key_status = value
                     self.update_follow_run_panel()
@@ -1911,6 +1943,7 @@ class Desk:
         if follow_toggle:
             self.follow.set(not self.follow.get())
             self.toggle_follow()
+        self.confirm_update()
         now = monotonic()
         if now - self.last_publication >= .6:
             self.last_publication = now
@@ -1929,7 +1962,7 @@ class Desk:
         if not self.stop.is_set():
             self.tick_job = self.root.after(LIVE_UI_POLL_MS, self.tick)
 
-    def close(self):
+    def close(self, restart_for_update=False):
         self.stop.set()
         self.root.after_cancel(self.tick_job)
         if self.redraw_job is not None:
@@ -1942,7 +1975,7 @@ class Desk:
         self.save_sweep()
         if self.updater:
             self.root.after_cancel(self.update_job)
-            self.updater.on_exit()
+            self.updater.on_exit(restart=restart_for_update)
         self.root.destroy()
 
 
