@@ -1,0 +1,297 @@
+"""Capture the game window and publish fresh map fixes and rare-marker alerts."""
+
+from concurrent.futures import ThreadPoolExecutor
+import ctypes as ct
+from ctypes import wintypes as wt
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from logging import INFO, Formatter, Logger, NullHandler
+from logging.handlers import RotatingFileHandler
+import sys
+from time import monotonic, perf_counter
+
+import numpy as np
+
+from mapdesk_routes import REGIONS, read_json
+from run import HERE, MapModules, MarkerDetector
+from watch import AlertGate
+
+
+WEAK_TRACKING = "跟踪中(弱)"
+TRACK_PERIOD = .08
+MARKER_PERIOD = .45
+
+
+@dataclass(frozen=True)
+class LiveFrame:
+    state: str
+    modes: str = ""
+    position: tuple | None = None
+    heading: float | None = None
+    sampled_at: float | None = None
+
+
+class WindowFrames:
+    def __init__(self):
+        sys.path.append(str(HERE / "mapdesk_deps"))
+        from bsm import capture
+        import mss
+
+        self.windows = capture
+        self.screen = mss.mss()
+        self.hwnd = None
+        self.control = None
+        self.latest = None
+        self.next_search = 0
+        self.started = 0
+        self.mode = "窗口捕获"
+
+    def switch(self, hwnd, now):
+        if self.control is not None:
+            self.control.stop()
+        self.hwnd = hwnd
+        self.control = self.latest = None
+        self.started = now
+        if not hwnd:
+            return
+        try:
+            from windows_capture import WindowsCapture
+            target = WindowsCapture(window_hwnd=hwnd, cursor_capture=False, draw_border=False)
+
+            @target.event
+            def on_frame_arrived(frame, _control):
+                seen = monotonic()
+                last = self.latest
+                if self.hwnd == hwnd and (last is None or seen - last[0] >= TRACK_PERIOD):
+                    self.latest = seen, frame.frame_buffer[:, :, :3].copy()
+
+            @target.event
+            def on_closed():
+                if self.hwnd == hwnd:
+                    self.latest = None
+
+            self.control = target.start_free_threaded()
+        except (ImportError, OSError, RuntimeError):
+            self.control = None
+
+    def grab(self):
+        now = monotonic()
+        if now >= self.next_search:
+            hwnd = self.windows.find_game()
+            if hwnd != self.hwnd:
+                self.switch(hwnd, now)
+            self.next_search = now + 1
+        rect = self.windows.window_client(self.hwnd) if self.hwnd else None
+        if not rect:
+            return None, "等待游戏窗口"
+        last = self.latest
+        if last is not None and now - last[0] <= 1.7:
+            self.mode = "窗口捕获"
+            frame = last[1]
+            left, top, width, height = rect
+            if frame.shape[:2] != (height, width):
+                bounds = wt.RECT()
+                status = ct.windll.dwmapi.DwmGetWindowAttribute(
+                    wt.HWND(self.hwnd), 9, ct.byref(bounds), ct.sizeof(bounds)
+                )
+                dx, dy = left - bounds.left, top - bounds.top
+                if status == 0 and 0 <= dx <= frame.shape[1] - width and 0 <= dy <= frame.shape[0] - height:
+                    frame = frame[dy:dy + height, dx:dx + width]
+            return frame, self.mode
+        if now - self.started < 2:
+            return None, "等待游戏画面"
+        if self.windows.foreground() != self.hwnd:
+            return None, "屏幕捕获模式 · 请切回游戏"
+        try:
+            self.mode = "屏幕捕获（仅可见区域）"
+            return self.windows.Capture._grab(
+                self, dict(zip(("left", "top", "width", "height"), rect))
+            ), self.mode
+        except OSError:
+            return None, "暂时无法捕获游戏画面"
+
+    def close(self):
+        if self.control is not None:
+            self.control.stop()
+        self.screen.close()
+
+    def character_keys(self):
+        return self.windows.Capture.character_keys(self)
+
+
+class MarkerScan:
+    """Process at most one marker image at a time, independently of location matching."""
+
+    def __init__(self, detector, executor):
+        self.detector = detector
+        self.executor = executor
+        self.gate = AlertGate()
+        self.future = None
+        self.next_scan = 0.
+        self.reset_detector = False
+        self.discard_result = False
+        self.sampled_at = None
+
+    def sample(self, frame, tick, enabled):
+        if not enabled:
+            self.gate.last_seen = None
+            self.discard_result = True
+        if not enabled or frame is None:
+            self.reset_detector = True
+        detected_at = None
+        if self.future is not None and self.future.done():
+            found = self.future.result()
+            self.future = None
+            sampled_tick, sampled_time = self.sampled_at
+            if not self.discard_result and self.gate.observe(found, sampled_tick):
+                detected_at = sampled_time
+        if enabled and frame is not None and self.future is None and tick >= self.next_scan:
+            if self.reset_detector:
+                self.detector.previous = None
+            self.reset_detector = self.discard_result = False
+            self.next_scan = tick + MARKER_PERIOD
+            self.sampled_at = tick, datetime.now(timezone.utc)
+            self.future = self.executor.submit(self.detector.detect, frame)
+        return detected_at
+
+
+def use_map_modules(executable):
+    if not any(isinstance(loader, MapModules) and loader.directory == executable.parent for loader in sys.meta_path):
+        sys.meta_path.insert(0, MapModules(executable))
+
+
+def worker(executable, options, publish, stop, log_path):
+    log = Logger("Shiny helper tracking", level=INFO)
+    log.addHandler(NullHandler())
+    handler = None
+    try:
+        handler = RotatingFileHandler(log_path, maxBytes=256_000, backupCount=1, encoding="utf-8")
+    except OSError:
+        pass
+    else:
+        handler.setFormatter(Formatter("%(asctime)s %(levelname)s %(message)s"))
+        log.addHandler(handler)
+
+    last_state = None
+
+    def send_live(data):
+        nonlocal last_state
+        state = data.state, data.modes
+        if state != last_state:
+            log.info("%s | %s", *state)
+            last_state = state
+        publish(("live", data))
+
+    try:
+        use_map_modules(executable)
+        from bsm import calibrate, heading, locator, mapdata
+
+        maps = {}
+        cache = executable.parent / "maps" / "cache"
+        for key in REGIONS:
+            if not (cache / f"{key}_z7_d8.png").is_file():
+                continue
+            data = mapdata.MapData.__new__(mapdata.MapData)
+            data.region, data.cache = key, cache
+            data._load_cache()
+            maps[key] = data
+        matcher = locator.Matcher(maps)
+        tracker = locator.Tracker(matcher, None)
+        settings = executable.parent / "config.json"
+        calibration = read_json(settings).get("calibration", {}) if settings.is_file() else {}
+        marker_dir = log_path.parent / "markers"
+        source = WindowFrames()
+        next_calibration = 0
+        circle = None
+        size = None
+        future = None
+        last_keys = None
+        pressed_until = -1.
+        try:
+            with ThreadPoolExecutor(max_workers=1) as searches, ThreadPoolExecutor(max_workers=1) as marker_checks:
+                alert_scan = None
+                while not stop.is_set():
+                    started = perf_counter()
+                    frame, state = source.grab()
+                    sampled_at = monotonic()
+                    tick = perf_counter()
+                    if options["monitor"] and alert_scan is None:
+                        try:
+                            alert_scan = MarkerScan(MarkerDetector(marker_dir, .79, True), marker_checks)
+                        except (OSError, ValueError):
+                            options["monitor"] = False
+                            publish(("monitor-error", "请将裁好的标志 PNG 放入 mapdesk_data/markers，再开启监控"))
+                    detected_at = alert_scan.sample(frame, tick, options["monitor"]) if alert_scan else None
+                    if detected_at is not None:
+                        publish(("alert", detected_at))
+                    keys = source.character_keys() if frame is not None and options.get("sweep") else None
+                    if keys is None:
+                        last_keys, pressed_until = None, -1.
+                    else:
+                        down, tapped = keys
+                        if last_keys is not None and (down - last_keys or (tapped and not down)):
+                            pressed_until = tick + 1
+                        last_keys = down
+                    if frame is None:
+                        if tracker.visible:
+                            tracker = locator.Tracker(matcher, None)
+                            future = None
+                        send_live(LiveFrame(state, source.mode))
+                        stop.wait(.15)
+                        continue
+                    height, width = frame.shape[:2]
+                    if size != (width, height):
+                        size = (width, height)
+                        cached = calibration.get(f"{width}x{height}") or calibrate.prior_circle(width, height)
+                        circle = tuple(cached[:3])
+                        tracker = locator.Tracker(matcher, None)
+                        future = None
+                        next_calibration = 0
+                    mini = calibrate.crop_roi(frame, calibrate.roi_bounds(*circle))
+                    fix, state, _ = tracker.step(mini, tick)
+                    if not tracker.visible and tick >= next_calibration:
+                        next_calibration = tick + 5
+                        new_circle, _ = calibrate.calibrate_minimap(frame, size, circle)
+                        if new_circle is not None:
+                            # The result adds a confidence score. The next calibration expects geometry only.
+                            circle = tuple(new_circle[:3])
+                    if future is not None and future.done():
+                        vote, captured, region = future.result()
+                        future = None
+                        if tracker.visible and tick - captured < 5:
+                            locked = tracker.verify_search(vote, mini, tick, captured, region)
+                            if locked is not None:
+                                fix, state = locked, "已定位"
+                    if tracker.visible and fix is None and future is None and tracker.search_due(tick):
+                        region = tracker.search_region
+
+                        def search(sample, when, hint):
+                            result = matcher.global_search(sample, locator.SCALES, hint)
+                            if (hint is None and result and result.score >= locator.GLOBAL_SCORE
+                                    and .018 <= result.margin < locator.GLOBAL_MARGIN):
+                                within_region = matcher.global_search(sample, locator.SCALES, result.region)
+                                if (within_region and abs(within_region.x - result.x) < 24
+                                        and abs(within_region.y - result.y) < 24):
+                                    result = within_region
+                            return result, when, hint
+
+                        future = searches.submit(search, mini.copy(), tick, region)
+                    if fix is not None and state == "已定位":
+                        position = (fix.region, float(fix.x), float(fix.y))
+                        angle = heading.estimate_heading(mini)
+                        data = LiveFrame(state, source.mode, position, angle, sampled_at)
+                        if keys is not None:
+                            publish(("sweep", (data, tick <= pressed_until, tick)))
+                            pressed_until = -1.
+                        send_live(data)
+                    else:
+                        send_live(LiveFrame(state, source.mode))
+                    stop.wait(max(0., TRACK_PERIOD - (perf_counter() - started)))
+        finally:
+            source.close()
+    except Exception as error:
+        log.exception("实时捕获失败")
+        publish(("error", f"实时捕获失败：{error}"))
+    finally:
+        if handler is not None:
+            handler.close()

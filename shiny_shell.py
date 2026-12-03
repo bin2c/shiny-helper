@@ -1,0 +1,76 @@
+"""Windows shell identity for the Tk top-level window."""
+
+import ctypes as ct
+from ctypes import wintypes as wt
+import uuid
+
+
+APP_ID = "ShinyHelper.Desktop.Map"
+
+
+class Guid(ct.Structure):
+    _fields_ = [("bytes", ct.c_ubyte * 16)]
+
+    @classmethod
+    def parse(cls, text):
+        return cls((ct.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le))
+
+
+class PropertyKey(ct.Structure):
+    _fields_ = [("guid", Guid), ("id", wt.DWORD)]
+
+
+class VariantValue(ct.Union):
+    _fields_ = [("text", wt.LPWSTR), ("storage", ct.c_byte * 16)]
+
+
+class Variant(ct.Structure):
+    _fields_ = [("type", wt.WORD), ("reserved", wt.WORD * 3), ("value", VariantValue)]
+
+
+def set_process_identity():
+    ct.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ct.c_wchar_p(APP_ID))
+
+
+def launch_as_admin(launcher, parameters):
+    shell = ct.windll.shell32.ShellExecuteW
+    shell.argtypes = (wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ct.c_int)
+    shell.restype = wt.HINSTANCE
+    result = shell(None, "runas", str(launcher), parameters or None, str(launcher.parent), 1)
+    return (result or 0) > 32
+
+
+def attach_window(root, launcher, icon):
+    get_ancestor = ct.windll.user32.GetAncestor
+    get_ancestor.argtypes = (wt.HWND, wt.UINT)
+    get_ancestor.restype = wt.HWND
+    hwnd = get_ancestor(root.winfo_id(), 2)
+    if not hwnd:
+        return
+
+    for attribute, color in ((20, 1), (34, 0x4C5340), (35, 0x1A1B14), (36, 0xEEF3ED)):
+        value = ct.c_uint32(color)
+        ct.windll.dwmapi.DwmSetWindowAttribute(wt.HWND(hwnd), attribute, ct.byref(value), ct.sizeof(value))
+    shell = ct.windll.shell32.SHGetPropertyStoreForWindow
+    shell.argtypes = (wt.HWND, ct.POINTER(Guid), ct.POINTER(ct.c_void_p))
+    shell.restype = ct.c_long
+    interface = Guid.parse("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
+    store = ct.c_void_p()
+    if shell(hwnd, ct.byref(interface), ct.byref(store)) < 0:
+        return
+    table = ct.cast(store, ct.POINTER(ct.POINTER(ct.c_void_p))).contents
+    release = ct.WINFUNCTYPE(wt.ULONG, ct.c_void_p)(table[2])
+    set_value = ct.WINFUNCTYPE(ct.c_long, ct.c_void_p, ct.POINTER(PropertyKey),
+                              ct.POINTER(Variant))(table[6])
+    try:
+        source = Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3")
+        properties = {5: APP_ID}
+        if launcher.is_file():
+            properties.update({2: f'"{launcher}"', 3: f"{icon},0", 4: "Shiny helper"})
+        for number, value in properties.items():
+            prop = Variant()
+            prop.type = 31  # VT_LPWSTR
+            prop.value.text = value
+            set_value(store, ct.byref(PropertyKey(source, number)), ct.byref(prop))
+    finally:
+        release(store)

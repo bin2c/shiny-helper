@@ -1,0 +1,64 @@
+"""Build the public Windows x64 bundle."""
+
+import argparse
+from importlib import metadata
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parent
+ASSET = "shiny-helper-windows-x64"
+
+
+def dependency_licenses(dependency_dir=None):
+    python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if python_license.is_file():
+        yield python_license, Path("licenses/Python.txt")
+    for name in ("numpy", "opencv-python-headless", "Pillow", "PyInstaller", "windows-capture"):
+        try:
+            package = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            if name != "windows-capture" or dependency_dir is None:
+                raise
+            package = next(metadata.distributions(name=name, path=[str(dependency_dir)]))
+        for item in package.files or ():
+            if any(key in item.name.lower() for key in ("licen", "copying", "notice")):
+                source = package.locate_file(item)
+                if source.is_file():
+                    yield source, Path("licenses") / name / item.name
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dependency-dir", type=Path, help="Optional directory containing windows_capture.")
+    args = parser.parse_args()
+    if sys.platform != "win32" or struct.calcsize("P") != 8 or sys.version_info[:2] != (3, 13):
+        parser.error("Use Windows x64 and Python 3.13.")
+    output = ROOT / "dist"
+    output.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix="shiny-public-", dir=output) as workspace:
+        work = Path(workspace)
+        command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
+                   "--name", "Shiny helper", "--icon", str(ROOT / "assets" / "shiny-helper.ico"),
+                   "--specpath", str(work), "--workpath", str(work / "build"), "--distpath", str(work / "out"),
+                   "--hidden-import", "windows_capture",
+                   "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets"]
+        if args.dependency_dir:
+            command += ["--paths", str(args.dependency_dir.resolve())]
+        subprocess.run([*command, str(ROOT / "mapdesk.py")], cwd=ROOT, check=True)
+        bundle = work / "out" / "Shiny helper"
+        shutil.copy2(ROOT / "README.md", bundle)
+        shutil.copy2(ROOT / "THIRD_PARTY.md", bundle)
+        for source, filename in dependency_licenses(args.dependency_dir):
+            target = bundle / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        print(shutil.make_archive(str(output / ASSET), "zip", root_dir=bundle), flush=True)
+
+
+if __name__ == "__main__":
+    main()

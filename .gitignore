@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+/dist/
+/build/
+/mapdesk_data/
+/markers/
+/references/
+/presets/
+/maps/
+/APbetterMap.exe
+*.log
+*.spec

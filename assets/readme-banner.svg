@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 320" role="img" aria-labelledby="title">
+  <title id="title">Shiny helper · Azur Promilia Map Companion</title>
+  <defs>
+    <linearGradient id="bg" x2="100%" y2="100%">
+      <stop stop-color="#122023"/><stop offset="1" stop-color="#142e2d"/>
+    </linearGradient>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M36 0H0v36" fill="none" stroke="#a1ddd0" stroke-opacity=".11"/>
+    </pattern>
+    <clipPath id="card"><rect x="1" y="1" width="1118" height="318" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1120" height="320" fill="url(#bg)"/>
+    <rect x="590" width="530" height="320" fill="url(#grid)"/>
+    <g fill="none" stroke="#80c5ba" stroke-opacity=".24">
+      <path d="M576 316C726 251 656 162 791 151S984 239 1118 142"/>
+      <path d="M594 325C728 273 692 187 809 178s178 86 311-11"/>
+      <path d="M625 326c119-37 100-118 202-121s162 66 293-8"/>
+      <path d="M658 335c106-22 110-106 189-106 97 0 153 64 273-11"/>
+      <path d="M778 0c76 15 94 50 155 52 72 4 102-40 200-21"/>
+      <path d="M734-5c93 29 104 66 183 76 74 9 131-39 219-21"/>
+    </g>
+    <path d="m715 225 48-38 48 12 42-52 45 11 50-58 62 26" fill="none" stroke="#8be6bb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <g fill="#b5f0d2">
+      <circle cx="715" cy="225" r="5"/><circle cx="811" cy="199" r="5"/><circle cx="853" cy="147" r="5"/><circle cx="948" cy="100" r="5"/>
+    </g>
+    <circle cx="1010" cy="126" r="40" fill="#81dfb3" fill-opacity=".16"/>
+    <circle cx="1010" cy="126" r="23" fill="#173f35" stroke="#a8edc7" stroke-width="2"/>
+    <path d="m1010 111 4 11 11 4-11 4-4 11-4-11-11-4 11-4z" fill="#dcf8e8"/>
+    <rect x="74" y="67" width="44" height="44" rx="12" fill="#25483f"/>
+    <path d="m96 74 4 11 11 4-11 4-4 11-4-11-11-4 11-4z" fill="#a8ebc5"/>
+    <text x="134" y="95" fill="#b3d6ca" font-family="system-ui,sans-serif" font-size="18" letter-spacing="2">AZUR PROMILIA MAP COMPANION</text>
+    <text x="70" y="189" fill="#effcf2" font-family="system-ui,sans-serif" font-size="76" font-weight="700" letter-spacing="-3">Shiny helper</text>
+    <text x="75" y="236" fill="#aed0c6" font-family="system-ui,sans-serif" font-size="25">Live map · Routes · Shiny alerts</text>
+  </g>
+  <rect x="1" y="1" width="1118" height="318" rx="24" fill="none" stroke="#67877e" stroke-opacity=".6"/>
+</svg>
