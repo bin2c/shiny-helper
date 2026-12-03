@@ -156,9 +156,10 @@ def _send(scan, released=False):
 class AutoKeys:
     """Schedule the character and Shift taps independently."""
 
-    def __init__(self, publish, hotkey=None):
+    def __init__(self, publish, hotkey=None, floating=None):
         self._publish = publish
         self._hotkey = hotkey
+        self._floating = floating
         self._pressed = set()
         self._hotkey_edges = SimpleQueue()
         self._status = None
@@ -235,7 +236,8 @@ class AutoKeys:
             while True:
                 key = self._hotkey_edges.get_nowait()
                 foreground = _window_pid(USER32.GetForegroundWindow())
-                if foreground == getpid() or self.focused(foreground):
+                if (foreground == getpid() or self.focused(foreground)
+                        or (key == 0x7B and self._floating is not None and self._floating.is_set())):
                     self._hotkey(DESK_HOTKEYS[key])
         except Empty:
             pass

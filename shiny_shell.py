@@ -22,10 +22,13 @@ def window_origin(root):
     return root.winfo_x(), root.winfo_y()
 
 
-def move_window(root, left, top):
+def move_window(root, left, top, size=None):
     hwnd = USER32.GetAncestor(root.winfo_id(), 2)
     if hwnd:
-        USER32.SetWindowPos(hwnd, None, left, top, 0, 0, 0x0001 | 0x0004 | 0x0010)
+        flags = 0x0004 | 0x0010  # Keep Z-order and focus while dragging.
+        if size is None:
+            flags |= 0x0001
+        USER32.SetWindowPos(hwnd, None, left, top, *(size or (0, 0)), flags)
 
 
 class Guid(ct.Structure):

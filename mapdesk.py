@@ -55,6 +55,7 @@ PRESETS = {"新芽山谷扫图路线": ("xysg", REFERENCE_DIR / "新芽山谷_�
 MAP_SCALE = {"xysg": .25634765625, "fls": .30517578125, "xll": .1708984375}
 MAP_INSET = 14
 MAP_VIEW_MARGIN = 72
+FLOAT_RESIZE_EDGE = 9
 MAP_OVERVIEW_SIZE = 1024
 LIVE_UI_POLL_MS = 40
 MAP_REDRAW_DELAY_MS = 8
@@ -233,9 +234,11 @@ class Desk:
         self.scale_drawn = None
         self.marker_step = None
         self.marker_photo = None
+        self.floating_active = Event()
         self.autokeys = AutoKeys(lambda status: self.events.put(("autokeys", status)),
                                  hotkey=(lambda key: self.events.put(("shortcut", key)))
-                                 if connect and (not self.routes_only or self.native_map) else None)
+                                 if connect and (not self.routes_only or self.native_map) else None,
+                                 floating=self.floating_active)
         self.route_driver = RouteDriver(
             self.autokeys.game_status, lambda status: self.events.put(("route-status", status)),
             lambda reason: self.events.put(("route-finished", reason)))
@@ -448,6 +451,7 @@ class Desk:
         self.scale_rule = self.canvas.create_line(0, 0, 0, 0, fill=ACCENT, width=2)
         self.canvas.bind("<Configure>", lambda event: self.invalidate())
         self.canvas.bind("<MouseWheel>", self.zoom_at_mouse)
+        self.canvas.bind("<Motion>", self.floating_cursor)
         for number in (1, 3):
             self.canvas.bind(f"<ButtonPress-{number}>", self.mouse_down)
             self.canvas.bind(f"<B{number}-Motion>", self.mouse_drag)
@@ -465,7 +469,6 @@ class Desk:
         self.notice.trace_add("write", lambda *_: status.itemconfigure(notice, text=self.notice.get()))
         root.bind("<Control-z>", self.undo)
         root.bind("<Control-s>", lambda event: self.save_edit())
-        root.bind("<Escape>", self.exit_floating_map)
         if not self.connected or (self.routes_only and not self.native_map):
             root.bind("<F12>", lambda _event: self.toggle_floating_map())
 
@@ -519,10 +522,12 @@ class Desk:
         root = self.root
         remembered_origin = None
         self.floating_drag = None
+        self.stroke = self.last_point = None
         if self.floating_restore is not None:
             self.floating_geometry = root.winfo_width(), root.winfo_height(), window_origin(root)
             geometry, minimum, topmost, window_state = self.floating_restore
             self.floating_restore = None
+            self.floating_active.clear()
             root.minsize(*minimum)
             root.attributes("-topmost", topmost)
         else:
@@ -537,25 +542,26 @@ class Desk:
                 root.state("normal")
             root.minsize(minimum, minimum)
             root.attributes("-topmost", True)
+            self.floating_active.set()
             if self.floating_geometry is None:
                 geometry = f"{size}x{size}+{max(0, width - size - 32)}+115"
             else:
                 saved_width, saved_height, remembered_origin = self.floating_geometry
                 geometry = f"{max(saved_width, minimum)}x{max(saved_height, minimum)}"
             window_state = "normal"
+        root.withdraw()
+        root.overrideredirect(self.map_only)
+        self.canvas.configure(cursor="" if self.map_only or not self.drawing.get() else "crosshair")
         self.apply_map_layout()
         root.update_idletasks()
         root.geometry(geometry)
-        if root.state() != window_state:
+        root.deiconify()
+        if window_state != "normal":
             root.state(window_state)
         if remembered_origin is not None:
             root.update_idletasks()
             move_window(root, *remembered_origin)
         return "break"
-
-    def exit_floating_map(self, _event=None):
-        if self.floating_restore is not None:
-            return self.toggle_floating_map()
 
     def check_updates(self):
         self.updater.check()
@@ -1132,10 +1138,23 @@ class Desk:
         self.invalidate()
         return "break"
 
+    def floating_edges(self, event):
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        x = -1 if event.x < FLOAT_RESIZE_EDGE else int(event.x >= width - FLOAT_RESIZE_EDGE)
+        y = -1 if event.y < FLOAT_RESIZE_EDGE else int(event.y >= height - FLOAT_RESIZE_EDGE)
+        return x, y
+
+    def floating_cursor(self, event):
+        if self.map_only and self.floating_drag is None:
+            x, y = self.floating_edges(event)
+            cursor = ("size_nw_se" if x == y else "size_ne_sw") if x and y else (
+                "size_we" if x else "size_ns" if y else "")
+            self.canvas.configure(cursor=cursor)
+
     def mouse_down(self, event):
         if self.map_only and event.num == 1:
-            left, top = window_origin(self.root)
-            self.floating_drag = event.x_root - left, event.y_root - top
+            self.floating_drag = ((event.x_root, event.y_root), window_origin(self.root),
+                                  (self.root.winfo_width(), self.root.winfo_height()), self.floating_edges(event))
             return "break"
         self.last_point = np.array([event.x, event.y])
         if self.drawing.get() and event.num == 1:
@@ -1146,8 +1165,16 @@ class Desk:
 
     def mouse_drag(self, event):
         if self.floating_drag is not None:
-            dx, dy = self.floating_drag
-            move_window(self.root, event.x_root - dx, event.y_root - dy)
+            (start_x, start_y), (left, top), (width, height), (edge_x, edge_y) = self.floating_drag
+            dx, dy = event.x_root - start_x, event.y_root - start_y
+            if not (edge_x or edge_y):
+                move_window(self.root, left + dx, top + dy)
+            else:
+                min_width, min_height = self.root.minsize()
+                new_width = max(min_width, width + edge_x * dx)
+                new_height = max(min_height, height + edge_y * dy)
+                move_window(self.root, left + (width - new_width if edge_x == -1 else 0),
+                            top + (height - new_height if edge_y == -1 else 0), (new_width, new_height))
             return "break"
         current = np.array([event.x, event.y])
         if self.stroke is not None:
