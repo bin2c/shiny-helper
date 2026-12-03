@@ -3,8 +3,12 @@ from datetime import datetime, timedelta, timezone
 import cv2
 import numpy as np
 
+from mapdesk_routes import MAP_SIZE
+
 
 COVERAGE_EDGE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+COVERAGE_SIZE = 2048
+COVERAGE_TINT_BGR = np.array((193, 220, 105), dtype=np.float32)
 
 
 class LocalSweep:
@@ -54,10 +58,13 @@ class LocalSweep:
 
     def mask(self, region):
         if region not in self.masks:
-            mask = np.zeros((1024, 1024), np.uint8)
+            mask = np.zeros((COVERAGE_SIZE, COVERAGE_SIZE), np.uint8)
+            units = COVERAGE_SIZE / MAP_SIZE * 16
             for stroke in self.strokes.get(region, ()):
-                for x,y,r in stroke:
-                    cv2.circle(mask,(round(x/8),round(y/8)),max(1,round(r/self.scales[region]/8)),255,-1)
+                for x, y, radius in stroke:
+                    center = round(x * units), round(y * units)
+                    cv2.circle(mask, center, max(1, round(radius / self.scales[region] * units)),
+                               255, -1, cv2.LINE_AA, shift=4)
             self.masks[region] = mask
         return self.masks[region]
 
@@ -66,16 +73,16 @@ class LocalSweep:
 
 
 def color_coverage(image, mask, left, top, right, bottom):
-    h,w = image.shape[:2]
-    transform = np.float32([[(right-left)/(8*w),0,left/8],[0,(bottom-top)/(8*h),top/8]])
-    outline = cv2.warpAffine(mask, transform, (w, h), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_NEAREST)
-    covered = outline > 0
+    h, w = image.shape[:2]
+    ratio = mask.shape[0] / MAP_SIZE
+    transform = np.float32([[(right - left) * ratio / w, 0, left * ratio],
+                            [0, (bottom - top) * ratio / h, top * ratio]])
+    fill = cv2.warpAffine(mask, transform, (w, h), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+    covered = fill > 0
     if not covered.any():
         return image
-    outer = (cv2.dilate(outline, COVERAGE_EDGE, iterations=2) > 0) & ~covered
-    inner = covered & (cv2.erode(outline, COVERAGE_EDGE) == 0)
+    boundary = cv2.subtract(fill, cv2.erode(fill, COVERAGE_EDGE))
+    opacity = np.maximum(fill[covered] * (.25 / 255), boundary[covered] * (.72 / 255))[:, None]
     result = image.copy()
-    result[covered] = image[covered] * .62 + np.array([204, 183, 56]) * .38
-    result[outer] = (49, 39, 16)
-    result[inner] = (242, 229, 117)
+    result[covered] = image[covered] * (1 - opacity) + COVERAGE_TINT_BGR * opacity
     return result

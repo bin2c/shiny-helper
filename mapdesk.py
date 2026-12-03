@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 from map_setup import resolve_map_source
+from map_pointer import default_pointer, load_pointer, paint_pointer
 from mapdesk_live import LiveFrame, WEAK_TRACKING, use_map_modules, visible_client, worker
 from mapdesk_routes import (HD_SIZE, MAP_SIZE, PALETTE, REDRAW_REVISION, REGIONS, atomic_json, coordinate_import,
                             import_image, local_map_image, make_route, merge_by_id, overlay_image, read_json,
@@ -229,6 +230,8 @@ class Desk:
         self.latest = LiveFrame("离线路线" if self.routes_only else "等待游戏窗口")
         self.last_fix = None
         self.display_fix = None
+        self.last_heading = None
+        self.display_heading = None
         self.region = self.startup_region or next(iter(self.base))
         self.zoom = 1.
         self.center = np.array([MAP_SIZE / 2, MAP_SIZE / 2])
@@ -254,6 +257,9 @@ class Desk:
         self.scale_drawn = None
         self.marker_step = None
         self.marker_photo = None
+        self.pointer_art = load_pointer(self.directory / "player-pointer.png")
+        if self.routes_only and self.pointer_art is None:
+            self.pointer_art = default_pointer(True), default_pointer(False)
         self.floating_active = Event()
         self.autokeys = AutoKeys(lambda status: self.events.put(("autokeys", status)),
                                  hotkey=(lambda key: self.events.put(("shortcut", key)))
@@ -1136,6 +1142,7 @@ class Desk:
         if not self.follow.get():
             return
         self.display_fix = self.last_fix
+        self.display_heading = self.last_heading
         if self.last_point is None and self.display_fix and self.display_fix.position:
             region, x, y = self.display_fix.position
             if self.region != region:
@@ -1393,7 +1400,7 @@ class Desk:
                 return
             path = Path(name)
             image = self.terrain_image(region, HD_SIZE, overlays)
-            self.paint_routes(image, routes)
+            self.paint_routes(image, routes, overlays=overlays)
             save_route_png(path, image, region, routes, overlays)
         except (ValueError, OSError) as error:
             self.notice.set("路线图保存失败")
@@ -1545,14 +1552,16 @@ class Desk:
         else:
             canvas = self.base[region].resize((size, size), Image.Resampling.BILINEAR)
         for layer in overlays:
-            canvas.alpha_composite(self.layer(layer).resize(canvas.size, Image.Resampling.BILINEAR))
+            if not layer.get("tracks"):
+                canvas.alpha_composite(self.layer(layer).resize(canvas.size, Image.Resampling.BILINEAR))
         return canvas
 
     def map_image(self, size, *, include_sweep=True):
-        canvas = self.terrain_image(self.region, size, self.visible_overlays())
+        overlays = self.visible_overlays()
+        canvas = self.terrain_image(self.region, size, overlays)
         if include_sweep:
             canvas = self.sweep_image(canvas, (0, 0, MAP_SIZE, MAP_SIZE))
-        self.paint_routes(canvas, self.visible_routes())
+        self.paint_routes(canvas, self.visible_routes(), overlays=overlays)
         return canvas
 
     def sweep_image(self, image, bounds, *, pixels=None):
@@ -1591,21 +1600,26 @@ class Desk:
                 draw.ellipse((x - radius, y - radius, x + radius, y + radius),
                              fill=ATTENTION if boss else KIBO_POINT, outline=SHELL)
 
-    def paint_routes(self, canvas, routes, *, viewport=None):
+    def paint_routes(self, canvas, routes, *, overlays=(), viewport=None):
         if viewport is None:
             scale, origin = canvas.width / MAP_SIZE, (0, 0)
             width = max(3, round(canvas.width / 420))
         else:
             scale, origin = viewport
             width = max(3, min(6, round(MAP_SIZE * scale / 420)))
-        spacing = max(32, MAP_SIZE * scale / 13)
+        spacing = max(36, MAP_SIZE * scale / 12)
         left, top = origin
         draw = ImageDraw.Draw(canvas)
-        for route in routes:
+        paths = (*routes, *(track for layer in overlays for track in layer.get("tracks", ())))
+        for route in paths:
             points = [(x * scale + left, y * scale + top) for x, y in route["points"]]
             outline = route_outline(route["color"])
             draw.line(points, fill=outline, width=width + 4, joint="curve")
             draw.line(points, fill=route["color"], width=width, joint="curve")
+            for x, y in (points[0], points[-1]):
+                radius = width / 2 + 1
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                             fill=route["color"], outline=outline, width=1)
             segments = list(zip(points, points[1:]))
             lengths = [math.dist(start, end) for start, end in segments]
             total = sum(lengths)
@@ -1618,12 +1632,19 @@ class Desk:
                 while skip < length:
                     ux, uy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
                     x, y = start[0] + ux * skip, start[1] + uy * skip
-                    s = width * 1.6
-                    draw.polygon([(x + ux*s, y + uy*s),
-                                  (x - ux*s - uy*s, y - uy*s + ux*s),
-                                  (x - ux*s + uy*s, y - uy*s - ux*s)], fill=ROUTE_HIGHLIGHT, outline=ROUTE_OUTLINE)
+                    s = width * 1.35
+                    chevron = [(x - ux*s - uy*s, y - uy*s + ux*s),
+                               (x + ux*s, y + uy*s),
+                               (x - ux*s + uy*s, y - uy*s - ux*s)]
+                    draw.line(chevron, fill=ROUTE_OUTLINE, width=max(4, width), joint="curve")
+                    draw.line(chevron, fill=ROUTE_HIGHLIGHT, width=max(2, width - 2), joint="curve")
                     skip += spacing
                 skip -= length
+            if total >= 24:
+                x, y = points[0]
+                radius = width / 2 + 2.5
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                             fill=route["color"], outline=ROUTE_HIGHLIGHT, width=1)
 
     def redraw(self):
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
@@ -1708,7 +1729,7 @@ class Desk:
         left, top = self.world(-margin, -margin)
         right, bottom = self.world(width + margin, height + margin)
         image = self.sweep_image(Image.fromarray(pixels), (left, top, right, bottom), pixels=pixels)
-        self.paint_routes(image, routes, viewport=(self.scale, self.origin + margin))
+        self.paint_routes(image, routes, overlays=overlays, viewport=(self.scale, self.origin + margin))
         if self.frame_photo is not None and (self.frame_photo.width(), self.frame_photo.height()) == size:
             self.frame_photo.paste(image)
         else:
@@ -1725,20 +1746,13 @@ class Desk:
             self.canvas.itemconfigure(self.marker_item, state="hidden")
             return
         x, y = np.array(position[1:]) * self.scale + self.origin
-        angle = display.heading
+        angle = self.display_heading
         step = None if angle is None else round(angle / 5) % 72
         stale = self.latest.position is None and self.follow.get()
         marker_key = step, stale
         if self.marker_photo is None or marker_key != self.marker_step:
-            if self.routes_only:
-                marker = Image.new("RGBA", (88, 88))
-                fill = "#BDC8C5" if stale else "#FFCD58"
-                draw = ImageDraw.Draw(marker)
-                draw.polygon(((44, 11), (69, 65), (44, 54), (19, 65)), fill=fill,
-                             outline=ROUTE_OUTLINE, width=6)
-                if step is not None:
-                    marker = marker.rotate(-step * 5, resample=Image.Resampling.BICUBIC)
-                marker = marker.resize((44, 44), Image.Resampling.LANCZOS)
+            if self.pointer_art is not None:
+                marker = paint_pointer(self.pointer_art, step, stale)
             else:
                 marker = self.player_marker(step).resize((44, 44), Image.Resampling.LANCZOS)
             self.marker_photo = ImageTk.PhotoImage(marker, master=self.canvas)
@@ -1864,6 +1878,8 @@ class Desk:
         point = data.position
         self.route_driver.update_fix(point, data.sampled_at)
         if point:
+            if data.heading is not None or self.last_fix is None or self.last_fix.position[0] != point[0]:
+                self.last_heading = data.heading
             self.last_fix = data
             region, x, y = point
             self.position_text.set(f"{REGIONS[region]}   X {x:.1f}   Y {y:.1f}   ·   {data.modes}")
