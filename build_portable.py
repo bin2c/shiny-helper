@@ -43,22 +43,28 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="shiny-public-", dir=output) as workspace:
         work = Path(workspace)
-        command = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
-                   "--name", "Shiny helper", "--icon", str(ROOT / "assets" / "shiny-helper.ico"),
-                   "--specpath", str(work), "--workpath", str(work / "build"), "--distpath", str(work / "out"),
-                   "--hidden-import", "windows_capture",
-                   "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets",
-                   "--add-data", f"{ROOT / 'assets' / 'scan-routes.json'}:assets"]
-        if args.dependency_dir:
-            command += ["--paths", str(args.dependency_dir.resolve())]
-        subprocess.run([*command, str(ROOT / "mapdesk.py")], cwd=ROOT, check=True)
-        bundle = work / "out" / "Shiny helper"
+        bundle = work / "bundle"
+        bundle.mkdir()
         shutil.copy2(ROOT / "README.md", bundle)
         shutil.copy2(ROOT / "THIRD_PARTY.md", bundle)
         for source, filename in dependency_licenses(args.dependency_dir):
             target = bundle / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        command = [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
+                   "--name", "Shiny helper", "--icon", str(ROOT / "assets" / "shiny-helper.ico"),
+                   "--specpath", str(work), "--workpath", str(work / "build"), "--distpath", str(work / "out"),
+                   "--hidden-import", "windows_capture",
+                   "--add-data", f"{ROOT / 'assets' / 'shiny-helper.ico'}:assets",
+                   "--add-data", f"{ROOT / 'assets' / 'scan-routes.json'}:assets",
+                   "--add-data", f"{bundle / 'licenses'}:licenses",
+                   "--add-data", f"{ROOT / 'THIRD_PARTY.md'}:licenses"]
+        if args.dependency_dir:
+            command += ["--paths", str(args.dependency_dir.resolve())]
+        subprocess.run([*command, str(ROOT / "mapdesk.py")], cwd=ROOT, check=True)
+        executable = work / "out" / "Shiny helper.exe"
+        shutil.copy2(executable, output / "Shiny.helper.exe")
+        shutil.copy2(executable, bundle)
         print(shutil.make_archive(str(output / ASSET), "zip", root_dir=bundle), flush=True)
 
 

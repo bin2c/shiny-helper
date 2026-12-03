@@ -2,6 +2,7 @@
 
 import ctypes as ct
 from ctypes import wintypes as wt
+import os
 import uuid
 
 
@@ -36,11 +37,20 @@ def launch_as_admin(launcher, parameters):
     shell = ct.windll.shell32.ShellExecuteW
     shell.argtypes = (wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ct.c_int)
     shell.restype = wt.HINSTANCE
-    result = shell(None, "runas", str(launcher), parameters or None, str(launcher.parent), 1)
+    variable = "PYINSTALLER_RESET_ENVIRONMENT"
+    previous = os.environ.get(variable)
+    os.environ[variable] = "1"
+    try:
+        result = shell(None, "runas", str(launcher), parameters or None, str(launcher.parent), 1)
+    finally:
+        if previous is None:
+            os.environ.pop(variable, None)
+        else:
+            os.environ[variable] = previous
     return (result or 0) > 32
 
 
-def attach_window(root, launcher, icon):
+def attach_window(root, launcher):
     get_ancestor = ct.windll.user32.GetAncestor
     get_ancestor.argtypes = (wt.HWND, wt.UINT)
     get_ancestor.restype = wt.HWND
@@ -66,7 +76,7 @@ def attach_window(root, launcher, icon):
         source = Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3")
         properties = {5: APP_ID}
         if launcher.is_file():
-            properties.update({2: f'"{launcher}"', 3: f"{icon},0", 4: "Shiny helper"})
+            properties.update({2: f'"{launcher}"', 3: f"{launcher},0", 4: "Shiny helper"})
         for number, value in properties.items():
             prop = Variant()
             prop.type = 31  # VT_LPWSTR

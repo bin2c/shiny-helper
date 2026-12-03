@@ -19,13 +19,14 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
+from map_setup import resolve_map_source
 from mapdesk_live import LiveFrame, WEAK_TRACKING, use_map_modules, worker
 from mapdesk_routes import (HD_SIZE, MAP_SIZE, PALETTE, REDRAW_REVISION, REGIONS, atomic_json, coordinate_import,
                             import_image, make_route, merge_by_id, overlay_image, read_json,
                             overlay_tracks, read_route_png, repair_route_layer, RouteGapError,
                             route_collections, save_route_png)
 from route_driver import START_RADIUS, RouteDriver
-from run import APP_DIR, DEFAULT_MAP, HERE
+from run import APP_DIR, HERE
 from shiny_color import RouteColorDialog
 from shiny_glass import (ACCENT, ATTENTION, EDGE, ERROR, FIELD, MUTED, PANEL, SHELL, TEXT,
                          GlassStrip, Pill, frost, map_stage)
@@ -37,7 +38,7 @@ from auto_keys import AutoKeys, NEEDS_ELEVATION
 DATA = APP_DIR / "mapdesk_data"
 KIBO_POINT = "#8EBBC3"
 TITLE = "Shiny helper"
-LAUNCHER = APP_DIR / "Shiny helper.exe"
+LAUNCHER = Path(sys.executable) if getattr(sys, "frozen", False) else APP_DIR / "Shiny helper.exe"
 ICON = HERE / "assets" / "shiny-helper.ico"
 PRESET_DATA = HERE / "assets" / "scan-routes.json"
 BASE_ONLY = "Wiki 原图"
@@ -102,7 +103,7 @@ class Desk:
                 if hd.is_file():
                     self.hd_base[key] = hd
         if not self.base:
-            raise ValueError("找不到 APBetterMap 地图缓存。请先在 APBetterMap 打开地图一次。")
+            raise ValueError("找不到地图缓存。请检查地图依赖是否完整，再重新打开助手。")
         self.routes, self.overlays, self.drafts = {}, {}, {}
         self.startup_region = None
         self.startup_map = None
@@ -1739,25 +1740,6 @@ class Desk:
         self.root.destroy()
 
 
-def select_map_source(root, chosen, settings=DATA / "map-source.json"):
-    if chosen is None:
-        if settings.is_file():
-            path = read_json(settings).get("map")
-            if isinstance(path, str) and path:
-                chosen = Path(path)
-        if chosen is None or not chosen.is_file():
-            chosen = DEFAULT_MAP
-        if not chosen.is_file():
-            value = filedialog.askopenfilename(parent=root, title="选择已解压的 APbetterMap.exe",
-                                               filetypes=(("APBetterMap", "APbetterMap.exe"),))
-            if not value:
-                return None
-            chosen = Path(value)
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json(settings, {"map": str(chosen.resolve())})
-    return chosen.resolve()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", type=Path)
@@ -1768,7 +1750,7 @@ def main():
     root = tk.Tk()
     root.withdraw()
     try:
-        source = select_map_source(root, args.map)
+        source = resolve_map_source(root, args.map, DATA, APP_DIR, ICON)
         if source is None:
             root.destroy()
             return
@@ -1779,7 +1761,7 @@ def main():
         return
     root.deiconify()
     root.update_idletasks()
-    attach_window(root, LAUNCHER, ICON)
+    attach_window(root, LAUNCHER)
     root.mainloop()
 
 

@@ -7,7 +7,7 @@
 <p align="center"><strong>支持自定义路线图的外置地图助手</strong><br>《蓝色星原：旅谣》 · 绿色便携 · 截屏定位 · 无注入 · 无游戏内存读写</p>
 
 <p align="center">
-  <a href="https://github.com/bin2c/shiny-helper/releases/latest/download/shiny-helper-windows-x64.zip"><img src="https://img.shields.io/badge/下载-Windows%20x64-347866?style=for-the-badge" alt="下载 Windows x64"></a>
+  <a href="https://github.com/bin2c/shiny-helper/releases/latest/download/Shiny.helper.exe"><img src="https://img.shields.io/badge/下载-Windows%20EXE-347866?style=for-the-badge" alt="下载 Windows EXE"></a>
   <a href="https://github.com/bin2c/shiny-helper/releases"><img src="https://img.shields.io/badge/GitHub-Releases-26364A?style=for-the-badge&logo=github" alt="查看历史版本"></a>
   <a href="https://github.com/bin2c/shiny-helper/issues/new"><img src="https://img.shields.io/badge/GitHub-问题反馈-76568A?style=for-the-badge&logo=github" alt="提交问题"></a>
 </p>
@@ -24,20 +24,20 @@
 
 | 入口 | 内容 |
 | --- | --- |
-| [Windows x64 便携版][windows] | 下载 `shiny-helper-windows-x64.zip`，完整解压后运行 `Shiny helper.exe` |
+| [Windows x64 单文件 EXE][windows-exe] | 下载后双击运行。转发给别人时发这一个文件即可 |
+| [Windows x64 便携 ZIP][windows] | 内含同一个 EXE、说明和开源依赖许可证 |
 | [最新版本与更新说明][latest] | 查看本次更新和发布附件 |
 | [历史版本][releases] | 按版本下载 |
-| [下载校验值 SHA-256][checksum] | 核对 ZIP 完整性 |
-| [APBetterMap 下载][ap-releases] | 地图与定位依赖，推荐已验证的 v1.7.0 包 |
+| [下载校验值 SHA-256][checksum] | 核对 EXE 和 ZIP 的完整性 |
 
-便携版自带 Python 运行环境。首次启动需要选择本机解压好的 `APbetterMap.exe`。请保留它旁边的 `maps` 目录。助手的设置、路线与覆盖数据保存在自身的 `mapdesk_data` 目录。
+EXE 自带运行环境。首次启动会从 APBetterMap 官方发布页自动下载约 124 MB 的地图依赖，校验并生成地图缓存，然后自动打开地图。已有可用的地图缓存会直接复用。缓存、设置、路线与覆盖数据保存在 EXE 旁的 `mapdesk_data` 目录。
 
 <a name="quickstart"></a>
 
 ## 开始使用
 
-1. 下载并解压 **Shiny helper** 和 **APBetterMap** 到各自的文件夹。
-2. 打开 `Shiny helper.exe`，在文件选择窗口中选中 APBetterMap 文件夹里的 `APbetterMap.exe`。
+1. 下载 **Shiny helper EXE** 并双击打开。下载 ZIP 的用户可以解压后双击里面的 `Shiny helper.exe`。
+2. 首次启动保持联网，等地图准备进度走完，助手会自动进入主界面。
 3. 进入游戏大世界，确认左上角小地图可见。助手状态栏会显示区域与坐标。
 4. 展开「地图与路线」，可直接选择「新芽山谷扫图路线」或「弗利斯扫图路线」。也可在底图上画线，或导入自己的路线图片、坐标 JSON 和轨迹 CSV。
 
@@ -80,7 +80,7 @@
 <details>
 <summary>启动时找不到地图</summary>
 
-检查所选的是已完整解压的 APBetterMap 文件夹内的 `APbetterMap.exe`。如果缓存尚未生成，先打开 APBetterMap 并浏览对应区域。移动依赖位置后可重选，也可通过 `--map` 参数指定位置。
+首次启动需能从 GitHub 下载地图依赖。下载失败后可以点击「重试」或「选择已有地图」。离线准备时，可把 [APBetterMap v1.7.0 官方完整版 ZIP][ap-releases] 原样放到 EXE 旁，再打开助手。
 
 </details>
 
@@ -114,10 +114,10 @@
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe mapdesk.py --map "C:\Tools\APbetterMap\APbetterMap.exe"
+.venv\Scripts\python.exe mapdesk.py
 ```
 
-使用 `.venv\Scripts\python.exe build_portable.py` 可生成便携 ZIP。运行时从用户自行取得的 APBetterMap 安装加载地图缓存和定位模块。依赖与素材说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+使用 `.venv\Scripts\python.exe build_portable.py` 可生成单文件 EXE 和便携 ZIP。`--map` 可指定已有的 APBetterMap 路径。依赖与素材说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 ## 反馈与使用说明
 
@@ -127,6 +127,7 @@ py -3.13 -m venv .venv
 
 这是非官方工具。地图定位基于本地画面识别，沿线跟跑会模拟键盘输入。是否允许使用第三方工具，以[游戏公平运营声明][fair-play]和运营方执行为准。
 
+[windows-exe]: https://github.com/bin2c/shiny-helper/releases/latest/download/Shiny.helper.exe
 [windows]: https://github.com/bin2c/shiny-helper/releases/latest/download/shiny-helper-windows-x64.zip
 [latest]: https://github.com/bin2c/shiny-helper/releases/latest
 [releases]: https://github.com/bin2c/shiny-helper/releases

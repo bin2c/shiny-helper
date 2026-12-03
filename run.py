@@ -52,6 +52,9 @@ class MapModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
     def exec_module(self, module):
         exec(self.archive.extract(module.__name__), module.__dict__)
+        if module.__name__ == "bsm.mapdata":
+            # APBetterMap's frozen path normally points to its own executable.
+            module.ROOT = self.directory
 
 
 def read_bgr(path):
